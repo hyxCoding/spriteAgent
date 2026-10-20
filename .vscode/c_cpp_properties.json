@@ -1,0 +1,27 @@
+{
+    "configurations": [
+        {
+            "name": "Win32",
+            "includePath": [
+                "${workspaceFolder}/include",
+                "${workspaceFolder}/src",
+                "D:/third_party/onnxruntime-win-x64-1.19.0/include",
+                "D:/third_party/stb",
+                "D:/third_party/cpp-httplib-0.61.0",
+                "D:/third_party/openssl-win64-v3.5.8/include",
+                "D:/third_party/nlohmann_json"
+            ],
+            "defines": [
+                "_DEBUG",
+                "UNICODE",
+                "_UNICODE",
+                "CPPHTTPLIB_OPENSSL_SUPPORT"
+            ],
+            "compilerPath": "C:/Program Files (x86)/Microsoft Visual Studio/18/BuildTools/VC/Tools/MSVC/14.51.36231/bin/Hostx64/x64/cl.exe",
+            "cStandard": "c17",
+            "cppStandard": "c++17",
+            "intelliSenseMode": "windows-msvc-x64"
+        }
+    ],
+    "version": 4
+}

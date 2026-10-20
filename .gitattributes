@@ -1,0 +1,115 @@
+# ============================================================
+# .gitattributes
+# 控制 Git 对文件的处理方式
+# ============================================================
+
+# ---------- 默认 ----------
+* text=auto
+
+# ---------- 源码：用 LF ----------
+*.c      text eol=lf
+*.cc     text eol=lf
+*.cpp    text eol=lf
+*.cxx    text eol=lf
+*.h      text eol=lf
+*.hh     text eol=lf
+*.hpp    text eol=lf
+*.hxx    text eol=lf
+*.inl    text eol=lf
+
+# ---------- 脚本：用 LF ----------
+*.sh     text eol=lf
+*.bash   text eol=lf
+*.py     text eol=lf
+
+# ---------- Windows 脚本：用 CRLF ----------
+*.bat    text eol=crlf
+*.cmd    text eol=crlf
+*.ps1    text eol=crlf
+
+# ---------- 构建文件：用 LF ----------
+CMakeLists.txt   text eol=lf
+*.cmake          text eol=lf
+CMakePresets.json text eol=lf
+Makefile         text eol=lf
+
+# ---------- 配置文件：用 LF ----------
+*.json   text eol=lf
+*.yml    text eol=lf
+*.yaml   text eol=lf
+*.toml   text eol=lf
+*.ini    text eol=lf
+
+# ---------- 文档：用 LF ----------
+*.md     text eol=lf
+*.txt    text eol=lf
+*.rst    text eol=lf
+
+# ---------- 二进制文件：不处理 ----------
+*.png    binary
+*.jpg    binary
+*.jpeg   binary
+*.gif    binary
+*.bmp    binary
+*.ico    binary
+*.tga    binary
+*.dds    binary
+
+*.wav    binary
+*.mp3    binary
+*.ogg    binary
+*.flac   binary
+
+*.zip    binary
+*.gz     binary
+*.tar    binary
+*.7z     binary
+*.rar    binary
+
+*.exe    binary
+*.dll    binary
+*.lib    binary
+*.a      binary
+*.so     binary
+*.dylib  binary
+*.o      binary
+*.obj    binary
+*.pdb    binary
+*.ilk    binary
+
+*.pdf    binary
+*.doc    binary
+*.docx   binary
+*.xls    binary
+*.xlsx   binary
+
+# ---------- 模型/字体 ----------
+*.obj    binary
+*.fbx    binary
+*.gltf   binary
+*.glb    binary
+*.ttf    binary
+*.otf    binary
+*.woff   binary
+*.woff2  binary
+
+# ---------- Git 相关 ----------
+.gitattributes  text eol=lf
+.gitignore      text eol=lf
+.gitmodules     text eol=lf
+
+# ---------- 第三方库：不参与统计 ----------
+third_party/**  linguist-vendored
+third_party/**  -diff
+
+# ---------- 生成文件：不参与统计 ----------
+build/**        linguist-generated
+build/**        -diff
+
+# ---------- 合并策略 ----------
+*.lock          merge=ours
+package-lock.json merge=ours
+
+# ---------- 换行符 ----------
+# 确保所有文本文件用 LF
+# 除了 Windows 脚本用 CRLF
