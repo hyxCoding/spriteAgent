@@ -4,38 +4,7 @@
 #include "message/message.hpp"
 #include <iostream>
 #include <fstream>
-#include <openssl/evp.h>
 #include "json.hpp"
-
-
-std::vector<uint8_t> read_file(const std::string& path) {
-    std::ifstream f(path, std::ios::binary | std::ios::ate);
-    if (!f) throw std::runtime_error("无法打开文件: " + path);
-
-    std::streamsize size = f.tellg();
-    f.seekg(0, std::ios::beg);
-
-    std::vector<uint8_t> buf(static_cast<size_t>(size));
-    if (size > 0 && !f.read(reinterpret_cast<char*>(buf.data()), size)) {
-        throw std::runtime_error("读取文件失败");
-    }
-    return buf;
-}
-
-std::string base64_encode_openssl(const std::vector<uint8_t>& data) {
-    // 输出长度 = 4 * ceil(n/3)
-    size_t out_len = 4 * ((data.size() + 2) / 3);
-    std::string out(out_len, '\0');
-
-    int written = EVP_EncodeBlock(
-        reinterpret_cast<unsigned char*>(&out[0]),
-        data.data(),
-        static_cast<int>(data.size()));
-
-    if (written < 0) throw std::runtime_error("Base64 编码失败");
-    out.resize(static_cast<size_t>(written));
-    return out;
-}
 
 int main() {
     Agent agent;
@@ -48,10 +17,11 @@ int main() {
     agent.add_client(dots);
     std::vector<msg::Message> msgs;
 
+
     msgs.push_back
     (
-        msg::Message
-        {
+        msg::make_text_message
+        (
             Role::System,
                 "你是一个数学运算的助手。请严格按下面的字段格式回复。\n"
                 "\n"
@@ -114,7 +84,7 @@ int main() {
                 "- 整条回复必须是单个合法 JSON 对象，直接输出 JSON 文本，不要加 markdown 代码块或任何额外文字。\n"
                 "- 不编造工具、参数或数据；工具不存在或参数不合法时，告知用户。\n"
                 "- 不暴露内部推理过程。\n"
-        }
+        )
     );
 
     std::cout << "you: ";
@@ -123,7 +93,7 @@ int main() {
         if(input == "exit") break;
         if(input.empty()) { continue; } 
 
-        msgs.push_back(msg::Message{Role::User, input});
+        msgs.push_back(msg::make_text_message(Role::User, input));
         auto reply = agent.run(msgs);
         std::cout << '\n';
         if(!reply.empty()) {

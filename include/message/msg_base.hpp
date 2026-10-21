@@ -7,6 +7,14 @@ enum class Role { System, User, Assistant, Tool };
 
 namespace msg {
 
+struct ContentPart {
+    enum class Type { Text, ImageUrl, Audio } type;
+    std::string text;       // Text
+    std::string data;       // ImageUrl/Audio 的 data URL 或裸数据
+    std::string mime;       // "image/png" / "audio/wav"
+    std::string detail;
+};
+
 struct ToolCall {
     std::string id;          // 模型生成,回填 tool 结果时要用
     std::string name;
@@ -15,8 +23,9 @@ struct ToolCall {
 
 struct Message {
     Role        role;
-    std::string content;                  // 文本内容
+    std::vector<ContentPart> parts;
     std::vector<ToolCall> tool_calls;     // 仅 Assistant 消息可能有
     std::string tool_call_id;             // 仅 Tool 消息需要,对应上面的 id
 };
 }
+
