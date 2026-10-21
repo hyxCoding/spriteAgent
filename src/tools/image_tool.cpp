@@ -1,7 +1,9 @@
 #include "tools/image_tool.hpp"
 #include "tools/io_tools.hpp"
+#include "llm_client.hpp"
 #include <json.hpp>
 #include <cctype>
+#include <cstdlib>
 
 using json = nlohmann::json;
 
@@ -27,7 +29,7 @@ std::string mime_from_path(const std::string& path) {
 
 } // namespace
 
-std::string ImageTool::read_image_data_url(const std::string& argument) {
+std::string ImageTool::recognize_image(const std::string& argument) {
     auto j = json::parse(argument, nullptr, false);
     if (j.is_discarded() || !j.is_object()) {
         return "错误:参数不是合法的 JSON 对象";
@@ -40,12 +42,67 @@ std::string ImageTool::read_image_data_url(const std::string& argument) {
     if (path.empty()) {
         return "错误:path 为空";
     }
+    if (!j.contains("requirement") || !j["requirement"].is_string()) {
+        return "错误:缺少字符串参数 requirement";
+    }
 
-    // 读文件 + base64 都交给 IO 层,这里只负责参数解析和 data URL 前缀
+    const std::string requirement = j["requirement"].get<std::string>();
+    if (requirement.empty()) {
+        return "错误:requirement 为空";
+    }
+
     const std::string b64 = IO::read_image_base64(path);
     if (b64.empty()) {
         return "错误:无法读取文件 " + path;
     }
 
-    return "data:" + mime_from_path(path) + ";base64," + b64;
+    const char* api_key = "sk-8ca0be6c3f6075716db5d256817a72111b89ce2cca4312fe";
+
+    LLMClient vision_client;
+    vision_client.config.api_key = api_key;
+    vision_client.config.host = "tokendance.space";
+    vision_client.config.model = "dots-3-note-preview";
+    vision_client.config.path = "/gateway/v1/chat/completions";
+
+    const std::string data_url = "data:" + mime_from_path(path) + ";base64," + b64;
+    const json messages = json::array({
+        {
+            {"role", "user"},
+            {"content", json::array({
+                {
+                    {"type", "text"},
+                    {"text", requirement}
+                },
+                {
+                    {"type", "image_url"},
+                    {"image_url", {
+                        {"url", data_url},
+                        {"detail", "auto"}
+                    }}
+                }
+            })}
+        }
+    });
+
+    const auto reply = vision_client.chat(messages, json::array());
+    if (!reply || !reply->contains("content")) {
+        return "错误:图片识别请求失败或响应缺少 content";
+    }
+
+    const auto& content = (*reply)["content"];
+    if (content.is_string()) {
+        return content.get<std::string>();
+    }
+    if (content.is_array()) {
+        std::string text;
+        for (const auto& part : content) {
+            if (part.is_object() && part.contains("text") && part["text"].is_string()) {
+                if (!text.empty()) text += '\n';
+                text += part["text"].get<std::string>();
+            }
+        }
+        if (!text.empty()) return text;
+    }
+
+    return "错误:图片识别响应中没有可用文本";
 }

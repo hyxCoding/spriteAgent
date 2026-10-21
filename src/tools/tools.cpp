@@ -17,10 +17,10 @@ Tools::Tools()
         Calculator::add
     };
 
-    m_tools["read_image_base64"] = Entry{
-        "读取本地图片文件,返回 data URL(data:image/xxx;base64,...),可直接作为图片输入",
-        R"({"type":"object","properties":{"path":{"type":"string","description":"图片文件路径"}},"required":["path"]})",
-        ImageTool::read_image_data_url
+    m_tools["recognize_image"] = Entry{
+        "读取本地图片并按要求调用视觉模型处理,返回图片识别结果",
+        R"({"type":"object","properties":{"path":{"type":"string","description":"本地图片文件路径"},"requirement":{"type":"string","description":"图片处理要求,例如描述图片内容或识别其中的文字"}},"required":["path","requirement"]})",
+        ImageTool::recognize_image
     };
 }
 
