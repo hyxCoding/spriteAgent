@@ -1,24 +1,25 @@
 #include "llm_client.hpp"
 #include "httplib.h"
-#include "json.hpp"
+#include <iostream>
+#include <json.hpp>
 
 using nlohmann::json;
 
-std::string LLMClient::chat( const std::string& msg) {
-    // 1. 构造请求 JSON
+std::optional<json> LLMClient::chat(const json& messages, const json& tools) const {
+    // 1. 组装标准请求体:{model, messages, stream, tools?}
     json req = {
         {"model", config.model},
-        {"messages", json::array({
-            {{"role", "system"}, {"content", "你是一个简洁的助手，用中文回答。"}},
-            {{"role", "user"},   {"content", msg}}
-        })},
-        {"stream", false}          // 非流式，一次性返回
+        {"messages", messages},
+        {"stream", false}          // 非流式,一次性返回
     };
+    if (!tools.empty()) {
+        req["tools"] = tools;      // 不传工具时干脆不要这个字段,别发空数组
+    }
 
     httplib::SSLClient cli(config.host, config.port);
     cli.enable_server_certificate_verification(true);
     cli.set_connection_timeout(10, 0);   // 10s
-    cli.set_read_timeout(120, 0);        // 大模型可能慢，读超时给长点
+    cli.set_read_timeout(120, 0);        // 大模型可能慢,读超时给长点
 
     httplib::Headers headers = {
         {"Authorization", "Bearer " + config.api_key},
@@ -27,26 +28,37 @@ std::string LLMClient::chat( const std::string& msg) {
 
     auto res = cli.Post(config.path, headers, req.dump(), "application/json");
 
-    // 2. 处理结果
+    // 2. HTTP 层
     if (!res) {
         std::cerr << "[请求失败] " << httplib::to_string(res.error()) << "\n";
-        return "";
+        return std::nullopt;
     }
     if (res->status != 200) {
         std::cerr << "[HTTP " << res->status << "] " << res->body << "\n";
-        return "";
+        return std::nullopt;
     }
 
-    // 3. 解析响应 JSON
-    try {
-        json resp = json::parse(res->body);
-        // 标准 OpenAI 格式：choices[0].message.content
-        if (resp.contains("choices") && !resp["choices"].empty()) {
-            return resp["choices"][0]["message"]["content"].get<std::string>();
-        }
-        std::cerr << "[响应格式异常] " << res->body << "\n";
-    } catch (const json::exception& e) {
-        std::cerr << "[JSON 解析失败] " << e.what() << "\n" << res->body << "\n";
+    // 3. 解析标准响应体:{"choices":[{"message":{...},"finish_reason":"..."}],...}
+    auto resp = json::parse(res->body, nullptr, false);
+    if (resp.is_discarded() || !resp.is_object()) {
+        std::cerr << "[JSON 解析失败] " << res->body << "\n";
+        return std::nullopt;
     }
-    return "";
+    // 标准错误体:{"error":{"message":"...","type":"..."}}
+    if (resp.contains("error")) {
+        std::cerr << "[接口返回错误] " << resp["error"].dump() << "\n";
+        return std::nullopt;
+    }
+    if (!resp.contains("choices") || !resp["choices"].is_array() || resp["choices"].empty()) {
+        std::cerr << "[响应格式异常] " << res->body << "\n";
+        return std::nullopt;
+    }
+
+    const auto& choice = resp["choices"][0];
+    if (!choice.is_object() || !choice.contains("message") || !choice["message"].is_object()) {
+        std::cerr << "[响应缺少 message] " << res->body << "\n";
+        return std::nullopt;
+    }
+
+    return choice["message"];
 }

@@ -1,4 +1,5 @@
 #include "tools/io_tools.hpp"
+#include <cstdint>
 #include <vector>
 #include <fstream>
 #include <openssl/evp.h>
@@ -8,10 +9,11 @@ std::string IO::read_image_base64(const std::string& path) {
     if (!f) return "";
 
     std::streamsize size = f.tellg();
+    if (size <= 0) return "";          // 空文件或取大小失败
     f.seekg(0, std::ios::beg);
 
     std::vector<uint8_t> data(static_cast<size_t>(size));
-    if (size > 0 && !f.read(reinterpret_cast<char*>(data.data()), size)) {
+    if (!f.read(reinterpret_cast<char*>(data.data()), size)) {
         return "";
     }
 

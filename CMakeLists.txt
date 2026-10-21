@@ -24,6 +24,8 @@ add_executable(spriteAgent
     src/message/message.cpp
     src/tools/tools.cpp
     src/tools/calculator.cpp
+    src/tools/io_tools.cpp
+    src/tools/image_tool.cpp
     src/agent.cpp
     src/llm_client.cpp
 )

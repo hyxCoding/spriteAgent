@@ -1,7 +1,7 @@
 #include "message/message.hpp"
 #include <json.hpp>
-#include <optional>
 #include <utility>
+#include <fstream>
 
 using msg::ContentPart;
 using msg::ToolCall;
@@ -154,19 +154,34 @@ bool has_content(const std::vector<ContentPart>& parts) {
     return false;
 }
 
+// ---------- 取 arguments ----------
+// 标准是 JSON 字符串;个别实现直接给对象,统一存成字符串
+bool read_arguments(const json& j, std::string& out) {
+    auto it = j.find("arguments");
+    if (it == j.end() || it->is_null()) return false;
+
+    if (it->is_string()) {
+        out = it->get<std::string>();
+    } else {
+        out = it->dump();
+    }
+    return true;
+}
+
 // ---------- 解析单个 ToolCall ----------
 bool parse_tool_call(const json& j, ToolCall& tc) {
     if (!j.is_object()) return false;
-    if (!get_required(j, "id", tc.id))             return false;
-    if (!get_required(j, "name", tc.name))         return false;
+    if (!get_required(j, "id", tc.id)) return false;
 
-    // arguments 模型给的是 JSON 字符串,但也兼容直接给对象/数组的情况
-    auto it = j.find("arguments");
-    if (it == j.end() || it->is_null()) return false;
-    if (it->is_string()) {
-        tc.arguments = it->get<std::string>();
+    // 标准写法:{"id":"...","type":"function","function":{"name":"...","arguments":"{...}"}}
+    auto fn = j.find("function");
+    if (fn != j.end() && fn->is_object()) {
+        if (!get_required(*fn, "name", tc.name)) return false;
+        if (!read_arguments(*fn, tc.arguments))  return false;
     } else {
-        return false;
+        // 兼容扁平写法:{"id":"...","name":"...","arguments":"..."}
+        if (!get_required(j, "name", tc.name))   return false;
+        if (!read_arguments(j, tc.arguments))    return false;
     }
 
     return !tc.id.empty() && !tc.name.empty();
@@ -302,7 +317,11 @@ std::optional<json> msg::message_to_json(const Message& m) {
     if (all_text) {
         std::string s;
         for (const auto& p : m.parts) s += p.text;   // 多个 text part 直接首尾相接
-        j["content"] = std::move(s);                 // parts 为空时就是 ""
+        if (s.empty() && !m.tool_calls.empty()) {
+            j["content"] = nullptr;                  // 只带 tool_calls 的 assistant,标准里 content 是 null
+        } else {
+            j["content"] = std::move(s);             // parts 为空时就是 ""
+        }
     } else {
         json arr = json::array();
         for (const auto& p : m.parts) {
@@ -335,4 +354,35 @@ std::optional<json> msg::message_to_json(const Message& m) {
     }
 
     return j;
+}
+
+// ---------- 系统提示词:统一从这里取 ----------
+std::optional<Message> msg::get_system_prompt() {
+    // 只读一次,后面直接复用;改了 res 文件需要重启进程
+    static const std::optional<Message> cached = []() -> std::optional<Message> {
+        const std::string path = "D:/vscode_project/spriteAgent/res/system_prompt.json";
+
+        std::ifstream f(path);
+        if (!f.is_open()) {
+            return std::nullopt;
+        }
+
+        auto j = json::parse(f, nullptr, false);
+        if (j.is_discarded() || !j.is_object()) {
+            return std::nullopt;
+        }
+
+        // 文件结构:{"system_prompt": "多行文本"}
+        std::string text;
+        if (!get_required(j, "system_prompt", text)) {
+            return std::nullopt;
+        }
+        if (text.empty()) {
+            return std::nullopt;
+        }
+
+        return make_text_message(Role::System, std::move(text));
+    }();
+
+    return cached;
 }
