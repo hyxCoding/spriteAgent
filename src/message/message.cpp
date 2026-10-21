@@ -360,7 +360,7 @@ std::optional<json> msg::message_to_json(const Message& m) {
 std::optional<Message> msg::get_system_prompt() {
     // 只读一次,后面直接复用;改了 res 文件需要重启进程
     static const std::optional<Message> cached = []() -> std::optional<Message> {
-        const std::string path = "D:/vscode_project/spriteAgent/res/system_prompt.json";
+        const std::string path = "../../res/system_prompt.json";
 
         std::ifstream f(path);
         if (!f.is_open()) {

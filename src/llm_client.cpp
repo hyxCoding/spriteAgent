@@ -17,6 +17,9 @@ std::optional<json> LLMClient::chat(const json& messages, const json& tools) con
     }
 
     httplib::SSLClient cli(config.host, config.port);
+#ifdef SPRITEAGENT_CA_CERT_FILE
+    cli.set_ca_cert_path(SPRITEAGENT_CA_CERT_FILE);
+#endif
     cli.enable_server_certificate_verification(true);
     cli.set_connection_timeout(10, 0);   // 10s
     cli.set_read_timeout(120, 0);        // 大模型可能慢,读超时给长点

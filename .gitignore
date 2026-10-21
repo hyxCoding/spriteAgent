@@ -170,3 +170,5 @@ $RECYCLE.BIN/
 # 在这里加项目特有的忽略规则
 .workbuddy-ai
 res
+third_party
+!third_party/README.md

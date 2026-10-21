@@ -264,7 +264,11 @@ void Image::rembg() {
         opts.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
         flag = false;
     }
+#ifdef _WIN32
     static Ort::Session session(env, L"D:/models/u2netp.onnx", opts);
+#else
+    static Ort::Session session(env, "models/u2netp.onnx", opts);
+#endif
     static Ort::AllocatorWithDefaultOptions allocator;
     static auto inputName = session.GetInputNameAllocated(0, allocator);
     static auto outputName = session.GetOutputNameAllocated(0, allocator);
@@ -307,4 +311,3 @@ void Image::rembg() {
     }
     return;
 }
-
