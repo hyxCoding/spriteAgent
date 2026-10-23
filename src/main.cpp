@@ -6,6 +6,7 @@
 #include <fstream>
 #include <utility>
 #include "json.hpp"
+#include "tools/tools.hpp"
 
 int main() {
     Agent agent;
@@ -15,19 +16,14 @@ int main() {
     dots.config.host = "tokendance.space";
     dots.config.model = "dots-3-note-preview";
     dots.config.path = "/gateway/v1/chat/completions";
+
+    Tools::instance().set_client_provider([&dots](){return dots;});
+
     agent.add_client(dots);
 
-    // 系统提示词统一从 message 模块取(res/system_prompt.json)
-    auto system_prompt = msg::get_system_prompt();
-    if (!system_prompt) {
-        std::cerr << "读取系统提示词失败: res/system_prompt.json\n";
-        return 1;
-    }
-
     std::vector<msg::Message> msgs;
-    msgs.push_back(std::move(*system_prompt));
 
-    std::cout << "you: ";
+    std::cout << "你: ";
     std::string input;
     while(std::getline(std::cin, input)) {
         if(input == "exit") break;
@@ -37,9 +33,9 @@ int main() {
         auto reply = agent.run(msgs);
         std::cout << '\n';
         if(!reply.empty()) {
-            std::cout << "dots:" << reply << "\n";
+            std::cout << "助手:" << reply << "\n";
         }
-        std::cout << "you: ";
+        std::cout << "你: ";
     }
 
     std::ofstream ofs("out.json");

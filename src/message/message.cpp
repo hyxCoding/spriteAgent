@@ -357,32 +357,26 @@ std::optional<json> msg::message_to_json(const Message& m) {
 }
 
 // ---------- 系统提示词:统一从这里取 ----------
-std::optional<Message> msg::get_system_prompt() {
-    // 只读一次,后面直接复用;改了 res 文件需要重启进程
-    static const std::optional<Message> cached = []() -> std::optional<Message> {
-        const std::string path = "../../res/system_prompt.json";
+std::optional<Message> msg::get_system_prompt(const std::string& path) {
 
-        std::ifstream f(path);
-        if (!f.is_open()) {
-            return std::nullopt;
-        }
+    std::ifstream f(path);
+    if (!f.is_open()) {
+        return std::nullopt;
+    }
 
-        auto j = json::parse(f, nullptr, false);
-        if (j.is_discarded() || !j.is_object()) {
-            return std::nullopt;
-        }
+    auto j = json::parse(f, nullptr, false);
+    if (j.is_discarded() || !j.is_object()) {
+        return std::nullopt;
+    }
 
-        // 文件结构:{"system_prompt": "多行文本"}
-        std::string text;
-        if (!get_required(j, "system_prompt", text)) {
-            return std::nullopt;
-        }
-        if (text.empty()) {
-            return std::nullopt;
-        }
+    // 文件结构:{"system_prompt": "多行文本"}
+    std::string text;
+    if (!get_required(j, "system_prompt", text)) {
+        return std::nullopt;
+    }
+    if (text.empty()) {
+        return std::nullopt;
+    }
 
-        return make_text_message(Role::System, std::move(text));
-    }();
-
-    return cached;
+    return make_text_message(Role::System, std::move(text));
 }

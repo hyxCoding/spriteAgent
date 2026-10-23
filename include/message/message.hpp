@@ -22,6 +22,6 @@ std::string text_of(const Message& m);
 // 造一条只含纯文本的消息,省得每处都手写 parts
 Message make_text_message(Role role, std::string text);
 
-std::optional<Message> get_system_prompt();
+std::optional<Message> get_system_prompt(const std::string& path);
 
 }

@@ -4,6 +4,7 @@
 #include <string>
 #include <map>
 #include <functional>
+#include "llm_client.hpp"   // 子代理要按值造一个 LLMClient,这里需要完整类型
 
 class Tools {
 public:
@@ -22,6 +23,11 @@ public:
 
     std::string execute(const std::string& name,const std::string& argument);
 
+    // 子代理用哪个客户端。默认返回 LLMClient{}(config.hpp 里的默认配置)。
+    // 想让子代理跟随主代理的模型/密钥,启动时注入一次即可:
+    //   Tools::instance().set_client_provider([&] { return dots; });
+    void set_client_provider(std::function<LLMClient()> provider);
+
     // OpenAI 标准 tools 数组:
     //   [{"type":"function","function":{"name","description","parameters"}}]
     // parameters 是 JSON Schema,直接放进请求体
@@ -38,4 +44,7 @@ private:
     };
 
     std::map<std::string, Entry> m_tools;
+
+    // 子代理的客户端来源。每次 spawn 取一份拷贝,子代理不跟主代理共用同一个客户端对象
+    std::function<LLMClient()> m_client_provider = [] { return LLMClient{}; };
 };
