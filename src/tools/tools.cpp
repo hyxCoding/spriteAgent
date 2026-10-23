@@ -1,11 +1,24 @@
 #include "tools/tools.hpp"
 #include "tools/calculator.hpp"
 #include "tools/image_tool.hpp"
+#include "tools/shell_tool.hpp"
 #include <json.hpp>
 #include <iostream>
 #include <utility>
 
 using nlohmann::json;
+
+namespace {
+
+// shell 工具要跨调用保留状态(并发计数、策略),所以用函数内静态实例
+ShellTool& shell_tool() {
+    static ProcessRunner runner(/*max_concurrent=*/4, /*max_output=*/32 * 1024);
+    static ShellPolicy   policy;
+    static ShellTool     tool(runner, policy);
+    return tool;
+}
+
+} // namespace
 
 Tools::Tools()
     : m_tools()
@@ -21,6 +34,12 @@ Tools::Tools()
         "读取本地图片并按要求调用视觉模型处理,返回图片识别结果",
         R"({"type":"object","properties":{"path":{"type":"string","description":"本地图片文件路径"},"requirement":{"type":"string","description":"图片处理要求,例如描述图片内容或识别其中的文字"}},"required":["path","requirement"]})",
         ImageTool::recognize_image
+    };
+
+    m_tools["run_shell"] = Entry{
+        "在本机执行一条命令,返回合并后的输出和退出码。Windows 走 cmd /c,Linux/macOS 走 /bin/sh -c",
+        R"({"type":"object","properties":{"cmd":{"type":"string","description":"要执行的完整命令行"},"timeout_ms":{"type":"integer","description":"超时毫秒数,默认 30000,范围 1000-600000"}},"required":["cmd"]})",
+        [](const std::string& argument) { return shell_tool().execute(argument); }
     };
 }
 

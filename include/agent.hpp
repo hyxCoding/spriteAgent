@@ -27,7 +27,7 @@ public:
     std::string run(std::vector<msg::Message>& msgs);
 
 private:
-    int m_max_turns = 10;
+    int m_max_turns = 100;
     int m_current_client = 0;
     std::vector<LLMClient> m_clients;
 };
