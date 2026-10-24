@@ -11,17 +11,35 @@
 int main() {
     Agent agent;
 
-    LLMClient dots;
-    dots.config.api_key = "sk-8ca0be6c3f6075716db5d256817a72111b89ce2cca4312fe";
-    dots.config.host = "tokendance.space";
-    dots.config.model = "dots-3-note-preview";
-    dots.config.path = "/gateway/v1/chat/completions";
+    if(!agent.load_config("D:/vscode_project/spriteAgent/res/config.json")) {
+        std::cout << "大模型配置错误";
+        return 0;
+    }
 
-    Tools::instance().set_client_provider([&dots](){return dots;});
+    std::vector<nlohmann::json> logs;
+    agent.set_debuger([&logs](const nlohmann::json& j)
+    {
+        logs.push_back(j);
+    });
 
-    agent.add_client(dots);
+    agent.set_reporter([](const std::string& str){
+        if(!str.empty())
+        {
+            std::cout << "[过程]" << str << std::endl;
+        }
+    });
+
+
+    Tools::instance().set_client_provider([&agent](){return agent.current_client();});
 
     std::vector<msg::Message> msgs;
+
+    std::string assistant = agent.current_client().config.model;
+    std::size_t pos = assistant.find_last_of('/');
+    if(pos != std::string::npos) {
+        assistant = assistant.substr(pos+1);
+    }
+    std::cout << "下面由 " << assistant << " 为你解决问题\n";
 
     std::cout << "你: ";
     std::string input;
@@ -30,18 +48,24 @@ int main() {
         if(input.empty()) { continue; } 
 
         msgs.push_back(msg::make_text_message(Role::User, input));
+        std::cout << assistant << ":\n";
         auto reply = agent.run(msgs);
-        std::cout << '\n';
         if(!reply.empty()) {
-            std::cout << "助手:" << reply << "\n";
+            std::cout << "[结论]" << reply << "\n";
         }
-        std::cout << "你: ";
+        std::cout << "====================================================\n你: ";
     }
 
-    std::ofstream ofs("out.json");
+    std::ofstream ofs("history.json");
     for(const auto& x : msgs) {
         auto jm = msg::message_to_json(x);
         if (jm) ofs << jm->dump(4, ' ', false) << "\n";
+    }
+    ofs.close();
+
+    ofs.open("logs.json");
+    for(const auto& x : logs) {
+        ofs << x.dump(4, ' ', false) << "\n";
     }
     ofs.close();
     return 0;

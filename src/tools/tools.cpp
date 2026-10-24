@@ -88,7 +88,7 @@ Tools::Tools()
 
     // 文件读写:优先于 run_shell,避免拼 echo / 重定向带来的转义问题
     m_tools["read_file"] = Entry{
-        "读取本地文本文件,返回带行号的内容。支持分段读:offset 指定起始行(从 1 开始),limit 指定最多读多少行",
+        "读取本地文本文件,返回带行号的内容。每行开头的 \"行号| \" 和文件头部的元信息只是定位用,不属于文件内容。支持分段读:offset 指定起始行(从 1 开始),limit 指定最多读多少行。单次返回内容最多 32KB,超了会截断并提示用 offset 继续",
         R"({"type":"object","properties":{"path":{"type":"string","description":"文件路径"},"offset":{"type":"integer","description":"起始行号,从 1 开始,默认 1"},"limit":{"type":"integer","description":"最多读多少行,默认 2000,上限 5000"}},"required":["path"]})",
         IO::tool_read_file
     };
