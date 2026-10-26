@@ -31,8 +31,19 @@ public:
     bool switch_client(int index);
 
     bool load_config(const std::string& path);
-    
-    std::string run(std::vector<msg::Message>& msgs);
+
+    // 跑一轮:用户这句话会先进入上下文,再交给模型
+    std::string run(const std::string& user_input);
+
+    // ---------- 上下文(归 Agent 所有) ----------
+    // 用文件里的对话替换当前上下文;system 提示词以本 agent 自己的为准
+    bool load_context(const std::string& path);
+    // 把当前上下文写到文件
+    bool save_context(const std::string& path);
+    // 清空上下文
+    void clear_context() { m_msgs.clear(); }
+
+    std::vector<std::string> client_names() const;
 
 private:
     // 上下文压缩:system 保留,按「轮次 / 工具调用次数 / 全压」三种策略挑一种,
@@ -47,4 +58,5 @@ private:
     int m_current_client = 0;
     std::optional<msg::Message> m_system_prompt;
     std::vector<LLMClient> m_clients;
+    std::vector<msg::Message> m_msgs;   // 对话上下文
 };

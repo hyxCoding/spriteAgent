@@ -144,7 +144,7 @@ void Agent::compact_context(std::vector<msg::Message>& msgs) {
     for (std::size_t i = 0; i < head; ++i) compacted.push_back(std::move(msgs[i]));
     compacted.push_back(msg::make_text_message(
         Role::User,
-        "【上下文摘要】以下是本次会话早前内容的摘要,请据此继续,不要重复已完成的工作:\n" + summary));
+        "[上下文摘要]以下是本次会话早前内容的摘要,请据此继续,不要重复已完成的工作:\n" + summary));
     if (keep_user) compacted.push_back(std::move(msgs[last_user]));
     for (std::size_t i = split; i < msgs.size(); ++i) compacted.push_back(std::move(msgs[i]));
     msgs = std::move(compacted);
@@ -154,13 +154,13 @@ Agent::Agent(bool is_subagent) {
     if(is_subagent) {
         m_isSubagent = true;
         m_max_turns = 20;
-        m_system_prompt = msg::get_system_prompt("D:/vscode_project/spriteAgent/res/subagent_system_prompt.json");
+        m_system_prompt = msg::get_system_prompt("subagent_system_prompt.json");
     }
 
     else {
         m_isSubagent = false;
         m_max_turns = 200;
-        m_system_prompt = msg::get_system_prompt("D:/vscode_project/spriteAgent/res/system_prompt.json");
+        m_system_prompt = msg::get_system_prompt("system_prompt.json");
     }
 
 }
@@ -206,14 +206,17 @@ bool Agent::load_config(const std::string& path) {
     return switch_client(j.value("use", 1) - 1);
 }
 
-std::string Agent::run(std::vector<msg::Message>& msgs) {
+std::string Agent::run(const std::string& user_input) {
     if (m_clients.empty()) return "当前无可用代理";
 
     // 系统提示词统一从 message 模块取,只在开头插一次
-    if (msgs.empty() || msgs.front().role != Role::System) {
+    if (m_msgs.empty() || m_msgs.front().role != Role::System) {
         if (!m_system_prompt) return "读取系统提示词失败";
-        msgs.insert(msgs.begin(), *m_system_prompt);
+        m_msgs.insert(m_msgs.begin(), *m_system_prompt);
     }
+
+    // 用户这句话先进上下文,再开始跑
+    m_msgs.push_back(msg::make_text_message(Role::User, user_input));
 
     const json tools = Tools::instance().schema();
 
@@ -221,14 +224,14 @@ std::string Agent::run(std::vector<msg::Message>& msgs) {
     while(cnt++ < m_max_turns) {
         // 0) 压缩上下文
         if(m_clients[m_current_client].needCompaction) {
-            compact_context(msgs);
+            compact_context(m_msgs);
             m_clients[m_current_client].needCompaction = false;
         }
 
 
         // 1) 组装标准 messages 数组
         json messages = json::array();
-        for (const auto& m : msgs) {
+        for (const auto& m : m_msgs) {
             auto jm = msg::message_to_json(m);
             if (!jm) continue;   // 非法 part(比如空 data 的图片)整条跳过,别把 null 塞进请求
             messages.push_back(std::move(*jm));
@@ -247,7 +250,7 @@ std::string Agent::run(std::vector<msg::Message>& msgs) {
 
             return "错误,模型返回的 assistant 消息不合法";
         }
-        msgs.push_back(*m);   // assistant 消息(含 tool_calls)先进历史,标准要求如此
+        m_msgs.push_back(*m);   // assistant 消息(含 tool_calls)先进历史,标准要求如此
 
         // 3) 没有工具调用,任务结束
         if (m->tool_calls.empty()) {
@@ -259,10 +262,44 @@ std::string Agent::run(std::vector<msg::Message>& msgs) {
             msg::Message tool_msg = msg::make_text_message(
                 Role::Tool, Tools::instance().execute(tc.name, tc.arguments));
             tool_msg.tool_call_id = tc.id;
-            msgs.push_back(std::move(tool_msg));
+            m_msgs.push_back(std::move(tool_msg));
         }
 
         if(m_reporter) m_reporter(msg::text_of(*m)); // 汇报进度
     }
     return "未在规定次数内完成任务";
+}
+
+// 用文件里的对话替换当前上下文。
+// system 提示词以本 agent 自己的为准:文件里存的旧 system 直接丢掉,换成当前这条。
+bool Agent::load_context(const std::string& path) {
+    
+    auto loaded = msg::load_conversation_history(path);
+    if (!loaded) return false;
+
+    std::vector<msg::Message> msgs;
+    msgs.reserve(loaded->size() + 1);
+    if (m_system_prompt) msgs.push_back(*m_system_prompt);
+    for (auto& m : *loaded) {
+        if (m.role == Role::System) continue;
+        msgs.push_back(std::move(m));
+    }
+
+    m_msgs = std::move(msgs);
+    return true;
+}
+
+// 把当前上下文写到文件(含首条 system)
+bool Agent::save_context(const std::string& path) {
+    return msg::save_conversation_history(m_msgs, path);
+}
+
+
+std::vector<std::string> Agent::client_names() const {
+    std::vector<std::string> names;
+    names.reserve(m_clients.size());
+    for (const auto& c : m_clients) {
+        names.push_back(c.config.model);
+    }
+    return names;
 }

@@ -29,7 +29,8 @@ std::string mime_from_path(const std::string& path) {
 
 } // namespace
 
-std::string ImageTool::recognize_image(const std::string& argument) {
+std::string ImageTool::recognize_image(const std::string& argument,
+                                      const std::function<LLMClient()>& provider) {
     auto j = json::parse(argument, nullptr, false);
     if (j.is_discarded() || !j.is_object()) {
         return "错误:参数不是合法的 JSON 对象";
@@ -50,19 +51,14 @@ std::string ImageTool::recognize_image(const std::string& argument) {
     if (requirement.empty()) {
         return "错误:requirement 为空";
     }
+    if (!provider) {
+        return "错误:视觉模型的客户端未配置";
+    }
 
     const std::string b64 = IO::read_image_base64(path);
     if (b64.empty()) {
         return "错误:无法读取文件 " + path;
     }
-
-    const char* api_key = "sk-8ca0be6c3f6075716db5d256817a72111b89ce2cca4312fe";
-
-    LLMClient vision_client;
-    vision_client.config.api_key = api_key;
-    vision_client.config.host = "tokendance.space";
-    vision_client.config.model = "dots-3-note-preview";
-    vision_client.config.path = "/gateway/v1/chat/completions";
 
     const std::string data_url = "data:" + mime_from_path(path) + ";base64," + b64;
     const json messages = json::array({
@@ -84,7 +80,8 @@ std::string ImageTool::recognize_image(const std::string& argument) {
         }
     });
 
-    const auto reply = vision_client.chat(messages, json::array());
+    LLMClient client = provider();   // 每次调用现取一份,不跟主代理共用同一个对象
+    const auto reply = client.chat(messages, json::array());
     if (!reply || !reply->contains("content")) {
         return "错误:图片识别请求失败或响应缺少 content";
     }

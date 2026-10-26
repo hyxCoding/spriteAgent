@@ -7,11 +7,12 @@
 #include <utility>
 #include "json.hpp"
 #include "tools/tools.hpp"
+#include "command/command.hpp"
 
 int main() {
     Agent agent;
 
-    if(!agent.load_config("D:/vscode_project/spriteAgent/res/config.json")) {
+    if(!agent.load_config("config.json")) {
         std::cout << "大模型配置错误";
         return 0;
     }
@@ -32,38 +33,41 @@ int main() {
 
     Tools::instance().set_client_provider([&agent](){return agent.current_client();});
 
-    std::vector<msg::Message> msgs;
 
-    std::string assistant = agent.current_client().config.model;
-    std::size_t pos = assistant.find_last_of('/');
-    if(pos != std::string::npos) {
-        assistant = assistant.substr(pos+1);
-    }
-    std::cout << "下面由 " << assistant << " 为你解决问题\n";
+    // 模型名只显示最后一段;每轮现取,切换后自动生效
+    auto current_name = [&agent]() -> std::string {
+        std::string name = agent.current_client().config.model;
+        std::size_t pos = name.find_last_of('/');
+        if(pos != std::string::npos) {
+            name = name.substr(pos+1);
+        }
+        return name;
+    };
+
+    std::cout << "下面由 " << current_name() << " 为你解决问题\n";
 
     std::cout << "你: ";
     std::string input;
-    while(std::getline(std::cin, input)) {
-        if(input == "exit") break;
-        if(input.empty()) { continue; } 
 
-        msgs.push_back(msg::make_text_message(Role::User, input));
-        std::cout << assistant << ":\n";
-        auto reply = agent.run(msgs);
+    while(std::getline(std::cin, input)) {
+        if(input.empty()) { continue; }
+
+        const auto cmd = Command::handle(input, agent);
+        if(cmd == Command::Result::Exit) { break; }
+        if(cmd == Command::Result::Handled) {
+            std::cout << "你: ";
+            continue;
+        }
+
+        std::cout << current_name() << ":\n";
+        auto reply = agent.run(input);
         if(!reply.empty()) {
             std::cout << "[结论]" << reply << "\n";
         }
         std::cout << "====================================================\n你: ";
     }
 
-    std::ofstream ofs("history.json");
-    for(const auto& x : msgs) {
-        auto jm = msg::message_to_json(x);
-        if (jm) ofs << jm->dump(4, ' ', false) << "\n";
-    }
-    ofs.close();
-
-    ofs.open("logs.json");
+    std::ofstream ofs("logs.json");
     for(const auto& x : logs) {
         ofs << x.dump(4, ' ', false) << "\n";
     }

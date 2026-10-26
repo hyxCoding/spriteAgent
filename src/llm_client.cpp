@@ -48,7 +48,7 @@ std::optional<json> LLMClient::chat(const json& messages, const json& tools) {
 
     // 读超时:非流式下服务端生成完整段回复才发首字节,所以它等于「允许的最长生成时间」。
     // 日志里引用同一个常量,避免两处写死后对不上
-    constexpr int kReadTimeoutSec = 300;
+    constexpr int kReadTimeoutSec = 210;
 
     httplib::SSLClient cli(config.host, config.port);
 #ifdef SPRITEAGENT_CA_CERT_FILE

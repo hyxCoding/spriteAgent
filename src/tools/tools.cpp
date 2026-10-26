@@ -52,10 +52,7 @@ std::string run_subagent(const std::string& argument,
     Agent sub(/*is_subagent=*/true);
     sub.add_client(provider());
 
-    std::vector<msg::Message> msgs;
-    msgs.push_back(msg::make_text_message(Role::User, std::move(task)));
-
-    std::string result = sub.run(msgs);   // 阻塞到子代理跑完
+    std::string result = sub.run(task);   // 阻塞到子代理跑完
     if (result.empty()) {
         return "错误:子代理没有返回内容";
     }
@@ -74,10 +71,11 @@ Tools::Tools()
         Calculator::add
     };
 
+    // 视觉模型由外部注入,和子代理共用 m_client_provider;捕获 this 的理由同 spawn_subagent
     m_tools["recognize_image"] = Entry{
         "读取本地图片并按要求调用视觉模型处理,返回图片识别结果",
         R"({"type":"object","properties":{"path":{"type":"string","description":"本地图片文件路径"},"requirement":{"type":"string","description":"图片处理要求,例如描述图片内容或识别其中的文字"}},"required":["path","requirement"]})",
-        ImageTool::recognize_image
+        [this](const std::string& argument) { return ImageTool::recognize_image(argument, m_client_provider); }
     };
 
     m_tools["run_shell"] = Entry{

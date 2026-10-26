@@ -2,6 +2,7 @@
 #include <json.hpp>
 #include <utility>
 #include <fstream>
+#include <iterator>
 
 using msg::ContentPart;
 using msg::ToolCall;
@@ -379,4 +380,52 @@ std::optional<Message> msg::get_system_prompt(const std::string& path) {
     }
 
     return make_text_message(Role::System, std::move(text));
+}
+
+// ---------- 读对话历史 ----------
+// 整个文件就是一个 JSON 数组 [{...},{...}]。文件为空当作没有历史。
+std::optional<std::vector<Message>> msg::load_conversation_history(const std::string& path) {
+    std::ifstream f(path, std::ios::binary);
+    if (!f.is_open()) return std::nullopt;
+
+    const std::string text((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    if (text.empty()) return std::vector<Message>{};
+
+    const json arr = json::parse(text, nullptr, false);
+    if (arr.is_discarded() || !arr.is_array()) return std::nullopt;
+
+    std::vector<Message> out;
+    out.reserve(arr.size());
+    for (std::size_t i = 0; i < arr.size(); ++i) {
+        auto m = json_to_message(arr[i]);
+        if (!m) {
+            continue;
+        }
+        out.push_back(std::move(*m));
+    }
+    if (out.empty() && !arr.empty()) return std::nullopt;   // 一条都没成功
+
+    return out;
+}
+
+// ---------- 写对话历史 ----------
+// 写成标准 JSON 数组,整个文件一份文档。序列化不出来的消息跳过并提示,不影响其余。
+bool msg::save_conversation_history(const std::vector<Message>& msgs,const std::string& path) {
+    json arr = json::array();
+    for (std::size_t i = 0; i < msgs.size(); ++i) {
+        if(msgs[i].role == Role::System) continue;
+        auto jm = message_to_json(msgs[i]);
+        if (!jm) {
+            continue;
+        }
+        arr.push_back(std::move(*jm));
+    }
+
+    std::ofstream f(path, std::ios::binary | std::ios::trunc);
+    if (!f.is_open()) return false;
+
+    const std::string text = arr.dump(4);
+    f.write(text.data(), static_cast<std::streamsize>(text.size()));
+    f.put('\n');
+    return static_cast<bool>(f);
 }

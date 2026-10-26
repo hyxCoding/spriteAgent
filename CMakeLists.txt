@@ -19,6 +19,7 @@ option(BUILD_EXAMPLES "Build examples" ON)
 # ========== 可执行文件 ==========
 add_executable(spriteAgent
     src/main.cpp
+    src/command/command.cpp
     src/image/image.cpp
     src/image/image_stitcher.cpp
     src/message/message.cpp
