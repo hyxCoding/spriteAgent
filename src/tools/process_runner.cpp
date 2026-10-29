@@ -1,4 +1,5 @@
 #include "tools/process_runner.hpp"
+#include "encoding.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -38,83 +39,7 @@ void append_capped(std::string& out, const char* data, std::size_t n,
     if (take < n) truncated = true;
 }
 
-// 截断可能切在多字节字符中间,往回退到完整字符边界
-void trim_utf8_tail(std::string& s) {
-    std::size_t i = s.size();
-    std::size_t back = 0;
-    while (i > 0 && back < 3 && (static_cast<unsigned char>(s[i - 1]) & 0xC0) == 0x80) {
-        --i;
-        ++back;
-    }
-    if (i == 0) return;
-
-    const unsigned char lead = static_cast<unsigned char>(s[i - 1]);
-    std::size_t need = 0;
-    if ((lead & 0x80) == 0x00)      need = 1;
-    else if ((lead & 0xE0) == 0xC0) need = 2;
-    else if ((lead & 0xF0) == 0xE0) need = 3;
-    else if ((lead & 0xF8) == 0xF0) need = 4;
-
-    if (need == 0 || s.size() - (i - 1) < need) {
-        s.erase(i - 1);   // 尾部字符不完整或首字节非法,整段丢掉
-    }
-}
-
 #ifdef _WIN32
-
-std::wstring utf8_to_wide(const std::string& s) {
-    if (s.empty()) return std::wstring();
-
-    const int wlen = MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0);
-    if (wlen <= 0) return std::wstring();
-
-    std::wstring w(static_cast<std::size_t>(wlen), L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), &w[0], wlen);
-    return w;
-}
-
-// 快速判断一段字节是不是合法 UTF-8(合法就不再转码)
-bool is_valid_utf8(const std::string& s) {
-    std::size_t i = 0;
-    while (i < s.size()) {
-        const unsigned char c = static_cast<unsigned char>(s[i]);
-        std::size_t len = 0;
-        if (c < 0x80)                len = 1;
-        else if ((c & 0xE0) == 0xC0) len = 2;
-        else if ((c & 0xF0) == 0xE0) len = 3;
-        else if ((c & 0xF8) == 0xF0) len = 4;
-        else return false;
-
-        if (i + len > s.size()) return false;
-        for (std::size_t k = 1; k < len; ++k) {
-            if ((static_cast<unsigned char>(s[i + k]) & 0xC0) != 0x80) return false;
-        }
-        i += len;
-    }
-    return true;
-}
-
-// 控制台输出一般是 OEM 代码页(中文机器上是 936),统一转成 UTF-8 再给模型
-std::string oem_to_utf8(const std::string& s) {
-    if (s.empty()) return s;
-
-    const int wlen = MultiByteToWideChar(CP_OEMCP, 0, s.data(), static_cast<int>(s.size()), nullptr, 0);
-    if (wlen <= 0) return s;
-
-    std::wstring w(static_cast<std::size_t>(wlen), L'\0');
-    MultiByteToWideChar(CP_OEMCP, 0, s.data(), static_cast<int>(s.size()), &w[0], wlen);
-
-    const int u8len = WideCharToMultiByte(CP_UTF8, 0, w.data(), wlen, nullptr, 0, nullptr, nullptr);
-    if (u8len <= 0) return s;
-
-    std::string u8(static_cast<std::size_t>(u8len), '\0');
-    WideCharToMultiByte(CP_UTF8, 0, w.data(), wlen, &u8[0], u8len, nullptr, nullptr);
-    return u8;
-}
-
-std::string to_utf8(const std::string& raw) {
-    return is_valid_utf8(raw) ? raw : oem_to_utf8(raw);
-}
 
 // 子进程句柄:只管起进程、等、杀进程树、收输出
 class ChildProcess {
@@ -143,7 +68,7 @@ public:
         si.hStdError   = write_end;   // stderr 并到同一个管道
         si.hStdInput   = nullptr;     // 不给 stdin,免得命令把聊天输入抢走
 
-        const std::wstring wcmd = L"cmd.exe /c " + utf8_to_wide(cmd);
+        const std::wstring wcmd = L"cmd.exe /c " + encoding::utf8_to_wide(cmd);
         std::vector<wchar_t> buf(wcmd.begin(), wcmd.end());
         buf.push_back(L'\0');
 
@@ -185,8 +110,9 @@ public:
             while (ReadFile(m_read, buf, static_cast<DWORD>(sizeof(buf)), &got, nullptr) && got > 0) {
                 append_capped(m_out, buf, static_cast<std::size_t>(got), max_output, m_truncated);
             }
-            // 读完了再统一转码,避免把多字节字符切在两个 chunk 之间
-            m_out = to_utf8(m_out);
+            // 读完了再统一转码,避免把多字节字符切在两个 chunk 之间。
+            // 子进程输出走控制台 OEM 代码页(中文机器 936),合法 UTF-8 则原样保留
+            m_out = encoding::to_utf8(m_out, encoding::Charset::Oem);
             if (m_out.size() > max_output) {
                 m_out.resize(max_output);
                 m_truncated = true;
@@ -425,7 +351,7 @@ CmdResult ProcessRunner::run(const std::string& cmd, int timeout_ms) {
 
     result.out = child.take_output();
     if (child.truncated()) {
-        trim_utf8_tail(result.out);
+        encoding::trim_utf8_tail(result.out);
         result.out += "\n...[输出已截断,仅保留前 " + std::to_string(m_max_output) + " 字节]";
     }
     return result;

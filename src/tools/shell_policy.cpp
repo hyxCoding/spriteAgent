@@ -1,4 +1,5 @@
 #include "tools/shell_policy.hpp"
+#include "encoding.hpp"
 
 #include <cctype>
 #include <cstdio>
@@ -70,8 +71,10 @@ bool ShellPolicy::confirm_interactive(const std::string& cmd) const {
 
     std::cout << "\n[需要确认] 即将执行命令:\n  " << cmd << "\n允许? [y/N] " << std::flush;
 
+    // 走 encoding::read_line 而不是 std::getline:后者和控制台的 ReadConsoleW
+    // 是两条独立的读取路径,缓冲不共享,混用会吞掉回车
     std::string line;
-    if (!std::getline(std::cin, line)) return false;
+    if (!encoding::read_line(line)) return false;
     return !line.empty() && (line[0] == 'y' || line[0] == 'Y');
 }
 

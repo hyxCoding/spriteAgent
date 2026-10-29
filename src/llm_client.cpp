@@ -64,7 +64,9 @@ std::optional<json> LLMClient::chat(const json& messages, const json& tools) {
         {"Content-Type",  "application/json"}
     };
     
-    std::string req_stream = req.dump();
+    // error_handler_t::replace:非法 UTF-8 换成 U+FFFD 而不是抛异常。
+    // 请求体里任何一处编码不合法都不该让进程 abort(输入/文件内容都可能是 GBK)
+    std::string req_stream = req.dump(-1, ' ', false, json::error_handler_t::replace);
 
     // 计时 + 收字节进度:用来定位「等到读超时」到底卡在哪一段
     //   首字节=-1          → 服务端一个字节都没发过来

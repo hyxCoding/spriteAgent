@@ -1,4 +1,5 @@
 #include "agent.hpp"
+#include "encoding.hpp"
 #include "json.hpp"
 #include "message/message.hpp"
 #include "tools/tools.hpp"
@@ -178,7 +179,7 @@ bool Agent::switch_client(int index) {
 // 从 json 文件加载 LLM 配置:configs 逐条建成 LLMClient,use 指定启用第几条(从 1 开始)。
 // 只做取值,不做字段校验;配置写错了就让它请求失败暴露出来。
 bool Agent::load_config(const std::string& path) {
-    std::ifstream f(path);
+    std::ifstream f(encoding::to_path(path));
     if (!f.is_open()) return false;
 
     json j = json::parse(f, nullptr, false);

@@ -1,4 +1,5 @@
 #include "tools/io_tools.hpp"
+#include "encoding.hpp"
 #include <json.hpp>
 #include <cstdint>
 #include <exception>
@@ -21,9 +22,14 @@ constexpr std::size_t    kDefaultLines = 2000;   // read_file 默认返回行数
 constexpr std::size_t    kMaxLines     = 5000;   // read_file 单次返回行数上限
 constexpr std::size_t    kMaxOutputBytes = 32 * 1024;   // read_file 单次返回内容上限,和 shell 的 max_output 对齐
 
-// 取文件大小(不打开就失败返回 -1)。只用 ifstream,不碰 filesystem 的 path 构造
+// 中文路径和 UTF-8 处理统一走 encoding,别让 filesystem 按 ANSI 解释
+using encoding::clip_utf8;
+using encoding::path_to_utf8;
+using encoding::to_path;
+
+// 取文件大小(打不开返回 -1)
 std::streamoff file_size(const std::string& path) {
-    std::ifstream f(path, std::ios::binary | std::ios::ate);
+    std::ifstream f(to_path(path), std::ios::binary | std::ios::ate);
     if (!f) return -1;
     return f.tellg();
 }
@@ -41,7 +47,7 @@ bool load_file(const std::string& path, std::string& out, std::string& err) {
         return false;
     }
 
-    std::ifstream f(path, std::ios::binary);
+    std::ifstream f(to_path(path), std::ios::binary);
     if (!f) {
         err = "错误:无法打开文件: " + path;
         return false;
@@ -120,9 +126,30 @@ std::string normalize_eol(const std::string& s, bool crlf) {
     return out;
 }
 
+// 探测目标文件是不是 UTF-8:看开头 64KB 就够了。文件不存在(新文件)按 UTF-8
+bool file_is_utf8(const std::string& path) {
+    std::ifstream f(to_path(path), std::ios::binary);
+    if (!f) return true;
+
+    char buf[64 * 1024];
+    f.read(buf, static_cast<std::streamsize>(sizeof(buf)));
+    const auto n = static_cast<std::size_t>(f.gcount());
+    if (n == 0) return true;
+
+    std::string head(buf, n);
+    if (n == sizeof(buf)) {
+        // 缓冲区末尾可能切在多字节字符中间,先退到上一个完整字符的边界再判断
+        std::size_t cut = n;
+        while (cut > 0 && (static_cast<unsigned char>(head[cut - 1]) & 0xC0) == 0x80) --cut;
+        if (cut > 0) --cut;
+        head.resize(cut);
+    }
+    return encoding::is_valid_utf8(head);
+}
+
 // 探测目标文件现有的换行风格:看开头 64KB 就够了。文件不存在(新文件)按 LF
 bool file_is_crlf(const std::string& path) {
-    std::ifstream f(path, std::ios::binary);
+    std::ifstream f(to_path(path), std::ios::binary);
     if (!f) return false;
 
     char buf[64 * 1024];
@@ -132,14 +159,6 @@ bool file_is_crlf(const std::string& path) {
         if (buf[i] == '\r' && buf[i + 1] == '\n') return true;
     }
     return false;
-}
-
-// 截到 n 字节以内,别把 UTF-8 字符切成半个
-std::string clip_utf8(const std::string& s, std::size_t n) {
-    if (s.size() <= n) return s;
-    std::size_t cut = n;
-    while (cut > 0 && (static_cast<unsigned char>(s[cut]) & 0xC0) == 0x80) --cut;
-    return s.substr(0, cut);
 }
 
 // 取 s 里第 from..to 行(行号从 1 开始)。故意不加 "行号| " 前缀:
@@ -167,7 +186,7 @@ std::string line_window(const std::string& s, std::size_t from, std::size_t to) 
 } // namespace
 
 std::string IO::read_image_base64(const std::string& path) {
-    std::ifstream f(path, std::ios::binary | std::ios::ate);
+    std::ifstream f(to_path(path), std::ios::binary | std::ios::ate);
     if (!f) return "";
 
     std::streamsize size = f.tellg();
@@ -200,7 +219,7 @@ std::string IO::read_text(const std::string& path, std::size_t offset, std::size
                std::to_string(kMaxBytes) + " 字节上限";
     }
 
-    std::ifstream f(path, std::ios::binary);
+    std::ifstream f(to_path(path), std::ios::binary);
     if (!f) return "错误:无法打开文件: " + path;
 
     if (limit == 0)        limit = kDefaultLines;
@@ -221,6 +240,10 @@ std::string IO::read_text(const std::string& path, std::size_t offset, std::size
         ++total;
         // 已经截断、还没到起点、或者行数够了,后面只数行数不再收内容
         if (size_capped || total < first || picked.size() >= limit) continue;
+
+        // 文件可能是 GBK(记事本 ANSI 编码存的),逐行归一成 UTF-8 再给模型,
+        // 否则非法字节会一路带到 json::dump() 里抛异常
+        line = encoding::to_utf8(line);
 
         if (bytes + line.size() + 1 > kMaxOutputBytes) {
             if (picked.empty()) {                    // 单行就撑爆预算,截断它,否则一行都返回不了
@@ -279,16 +302,21 @@ std::string IO::write_text(const std::string& path, const std::string& content, 
 
     // 统一换行:跟随目标文件已有的风格,新文件用 LF。
     // 模型给的永远是 LF,不转换的话重写 CRLF 文件会把整个文件的换行都改掉
-    const std::string body = normalize_eol(content, file_is_crlf(path));
+    std::string body = normalize_eol(content, file_is_crlf(path));
+
+    // 追加到已有的 GBK 文件时按文件原编码写,否则同一个文件里会混进两种编码
+    if (append && !body.empty() && !file_is_utf8(path)) {
+        body = encoding::from_utf8(body);
+    }
 
     // filesystem 的 path 构造在路径编码非法时会抛,统一兜住
     try {
-        const fs::path p(path);
+        const fs::path p = to_path(path);
         if (p.has_parent_path()) {
             std::error_code ec;
             fs::create_directories(p.parent_path(), ec);   // 已存在不算错
             if (ec) {
-                return "错误:无法创建目录 " + p.parent_path().string() + ": " + ec.message();
+                return "错误:无法创建目录 " + path_to_utf8(p.parent_path()) + ": " + ec.message();
             }
         }
 
@@ -312,11 +340,17 @@ std::string IO::replace_text(const std::string& path, const std::string& old_tex
     std::string data, err;
     if (!load_file(path, data, err)) return err;
 
+    // 文件可能是 GBK(记事本 ANSI 编码存的)。模型给的是 UTF-8,先转成文件自己的编码再匹配,
+    // old_text 才找得到;替换完写回去还是原编码,不会把整个文件悄悄改成 UTF-8
+    const bool file_utf8 = encoding::is_valid_utf8(data);
+    const std::string old_bytes = file_utf8 ? old_text : encoding::from_utf8(old_text);
+    const std::string new_bytes = file_utf8 ? new_text : encoding::from_utf8(new_text);
+
     // 文件是 CRLF 还是 LF。read_file 显示时剥掉了行尾 \r,模型给的多行片段只有 \n,
     // 所以两边都按文件自己的风格归一化,否则跨行替换永远找不到
     const bool crlf = data.find("\r\n") != std::string::npos;
-    const std::string needle = normalize_eol(old_text, crlf);
-    const std::string repl   = normalize_eol(new_text, crlf);
+    const std::string needle = normalize_eol(old_bytes, crlf);
+    const std::string repl   = normalize_eol(new_bytes, crlf);
 
     // 先数一遍匹配,决定能不能改
     std::size_t count = 0;
@@ -383,7 +417,7 @@ std::string IO::replace_text(const std::string& path, const std::string& old_tex
         const std::size_t begin = line_no > kCtx ? line_no - kCtx : 1;
         const std::size_t end   = line_no + (repl_lines > 0 ? repl_lines - 1 : 0) + kCtx;
         echo += "--- 第 " + std::to_string(begin) + "-" + std::to_string(end) + " 行 ---\n";
-        echo += line_window(out, begin, end);
+        echo += encoding::to_utf8(line_window(out, begin, end));
     }
     if (replaced > hits.size()) {
         echo += "--- 另有 " + std::to_string(replaced - hits.size()) + " 处改动未显示 ---\n";

@@ -1,4 +1,5 @@
 #include "message/message.hpp"
+#include "encoding.hpp"
 #include <json.hpp>
 #include <utility>
 #include <fstream>
@@ -360,7 +361,7 @@ std::optional<json> msg::message_to_json(const Message& m) {
 // ---------- 系统提示词:统一从这里取 ----------
 std::optional<Message> msg::get_system_prompt(const std::string& path) {
 
-    std::ifstream f(path);
+    std::ifstream f(encoding::to_path(path));
     if (!f.is_open()) {
         return std::nullopt;
     }
@@ -385,7 +386,7 @@ std::optional<Message> msg::get_system_prompt(const std::string& path) {
 // ---------- 读对话历史 ----------
 // 整个文件就是一个 JSON 数组 [{...},{...}]。文件为空当作没有历史。
 std::optional<std::vector<Message>> msg::load_conversation_history(const std::string& path) {
-    std::ifstream f(path, std::ios::binary);
+    std::ifstream f(encoding::to_path(path), std::ios::binary);
     if (!f.is_open()) return std::nullopt;
 
     const std::string text((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
@@ -421,7 +422,7 @@ bool msg::save_conversation_history(const std::vector<Message>& msgs,const std::
         arr.push_back(std::move(*jm));
     }
 
-    std::ofstream f(path, std::ios::binary | std::ios::trunc);
+    std::ofstream f(encoding::to_path(path), std::ios::binary | std::ios::trunc);
     if (!f.is_open()) return false;
 
     const std::string text = arr.dump(4);
