@@ -9,7 +9,7 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 # ========== 字符集 ==========
 # 源码统一 UTF-8(无 BOM)。不显式指定时 MSVC 按系统 ANSI 代码页解析源文件、
 # 并按 ANSI 生成窄字符串字面量,换到非 UTF-8 的机器上就乱码。
-# 必须放在 add_executable 之前:add_compile_options 只对之后创建的目标生效。
+# 必须在 add_executable / add_library 之前:add_compile_options 只对之后创建的目标生效。
 if(MSVC)
     add_compile_options(/utf-8)
 else()
@@ -20,15 +20,23 @@ if(NOT CMAKE_BUILD_TYPE)
     set(CMAKE_BUILD_TYPE Debug)
 endif()
 
+# ========== 输出目录 ==========
+# 主程序和测试放到 build/<preset>/ 下同一个目录。
+# 好处是 onnxruntime.dll / libssl 这些运行时依赖只拷一份,两边的 exe 都能找到;
+# 否则 tests/ 子目录里的测试 exe 会因为找不到 DLL 而起不来。
+set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
+
 # ========== 选项 ==========
 option(ENABLE_ASAN "Enable AddressSanitizer" OFF)
 option(ENABLE_UBSAN "Enable UndefinedBehaviorSanitizer" OFF)
 option(BUILD_TESTS "Build tests" ON)
 option(BUILD_EXAMPLES "Build examples" ON)
 
-# ========== 可执行文件 ==========
-add_executable(spriteAgent
-    src/main.cpp
+# ========== 核心库 ==========
+# main.cpp 之外的全部源文件编成一个静态库,让可执行文件和测试链接同一份实现。
+# 如果像以前那样直接列在 add_executable 里,测试目标拿不到这些符号,
+# 只能把源文件再列一遍 —— 两份清单迟早会不一致。
+add_library(spriteAgent_core STATIC
     src/encoding.cpp
     src/command/command.cpp
     src/image/image.cpp
@@ -45,8 +53,20 @@ add_executable(spriteAgent
     src/llm_client.cpp
 )
 
+# ========== 可执行文件 ==========
+add_executable(spriteAgent
+    src/main.cpp
+)
+
+target_link_libraries(spriteAgent PRIVATE spriteAgent_core)
+
 # ========== 第三方库 ==========
+# 依赖挂在 spriteAgent_core 上(见 ThirdParty.cmake),链接它的目标自动继承
 include(cmake/ThirdParty.cmake)
+
+# 运行时 DLL 拷到 spriteAgent.exe 旁边。测试目标在 tests/CMakeLists.txt 里
+# 依赖同一个目标,两边共用一份拷贝
+add_dependencies(spriteAgent spriteagent_runtime_dlls)
 
 # ========== 警告 ==========
 include(cmake/CompilerWarnings.cmake)
@@ -54,10 +74,22 @@ include(cmake/CompilerWarnings.cmake)
 # ========== Sanitizers ==========
 include(cmake/Sanitizers.cmake)
 
-target_include_directories(spriteAgent PUBLIC
+target_include_directories(spriteAgent_core PUBLIC
     ${CMAKE_SOURCE_DIR}/include
 )
-target_include_directories(spriteAgent PRIVATE
+target_include_directories(spriteAgent_core PRIVATE
     ${CMAKE_SOURCE_DIR}/src
 )
-target_compile_options(spriteAgent PRIVATE ${PROJECT_WARNINGS})
+
+# 两个目标都按项目警告级别编。可执行文件别漏掉,否则 main.cpp 是裸编的,
+# 库里 0 warning、main 里攒一堆没人管
+target_compile_options(spriteAgent_core PRIVATE ${PROJECT_WARNINGS})
+target_compile_options(spriteAgent      PRIVATE ${PROJECT_WARNINGS})
+
+# ========== 测试 ==========
+# enable_testing() 必须在顶层调,否则 build 根目录下不会生成 CTestTestfile.cmake,
+# ctest 和 CMakePresets.json 里的 testPresets 都用不了
+if(BUILD_TESTS)
+    enable_testing()
+    add_subdirectory(tests)
+endif()

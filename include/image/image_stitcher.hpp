@@ -1,11 +1,12 @@
 #pragma once
 
-#include "image.hpp"
-
 #include <vector>
 
-class ImageStitcher {
-public:
+#include "image.hpp"
+
+class ImageStitcher
+{
+   public:
     ImageStitcher(int rows, int cols, int frame_width, int frame_height, int channels);
     ~ImageStitcher();
 
@@ -14,12 +15,30 @@ public:
     ImageStitcher(ImageStitcher&&) = delete;
     ImageStitcher& operator=(ImageStitcher&&) = delete;
 
-    int rows() const { return m_rows; }
-    int cols() const { return m_cols; }
-    int frameWidth() const { return m_frame_width; }
-    int frameHeight() const { return m_frame_height; }
-    int imageCount() const { return m_image_count; }
-    float fillRatio() const { return m_fillRatio; }
+    int rows() const
+    {
+        return m_rows;
+    }
+    int cols() const
+    {
+        return m_cols;
+    }
+    int frameWidth() const
+    {
+        return m_frame_width;
+    }
+    int frameHeight() const
+    {
+        return m_frame_height;
+    }
+    int imageCount() const
+    {
+        return m_image_count;
+    }
+    float fillRatio() const
+    {
+        return m_fillRatio;
+    }
 
     bool addImage(const Image& image);
     bool addImage(const std::string& path);
@@ -32,13 +51,22 @@ public:
 
     // 拼接前是否自动裁掉四周空白。只裁边、不动像素,所以默认开。
     // 抠图是有损操作,不在这里做 —— 请在 addImage 之前自己调 removeBackground
-    void setAutoTrim(bool on) { m_auto_trim = on; }
-    bool autoTrim() const { return m_auto_trim; }
+    void setAutoTrim(bool on)
+    {
+        m_auto_trim = on;
+    }
+    bool autoTrim() const
+    {
+        return m_auto_trim;
+    }
 
     bool stitch(const std::string& path);
-    void clear() { m_images.clear(); }   // 加错了图想重来
+    void clear()
+    {
+        m_images.clear();
+    }  // 加错了图想重来
 
-private:
+   private:
     int m_rows;
     int m_cols;
     int m_frame_width;

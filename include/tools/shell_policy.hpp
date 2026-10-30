@@ -4,13 +4,19 @@
 #include <vector>
 
 // 策略判定结果
-enum class ShellVerdict { Allow, Deny, Ask };
+enum class ShellVerdict
+{
+    Allow,
+    Deny,
+    Ask
+};
 
 // 只管"允不允许",和执行完全解耦:规则可配置、实现可替换、能单独测
 // 注意:这是粗筛(小写子串匹配),不是沙箱
-class ShellPolicy {
-public:
-    ShellPolicy();   // 装默认规则
+class ShellPolicy
+{
+   public:
+    ShellPolicy();  // 装默认规则
 
     ShellVerdict check(const std::string& cmd) const;
 
@@ -22,9 +28,9 @@ public:
     void add_ask(std::string pattern);
     void clear();
 
-private:
+   private:
     static bool hit(const std::string& cmd, const std::vector<std::string>& patterns);
 
-    std::vector<std::string> m_deny;   // 命中直接拒
-    std::vector<std::string> m_ask;    // 命中要确认
+    std::vector<std::string> m_deny;  // 命中直接拒
+    std::vector<std::string> m_ask;   // 命中要确认
 };

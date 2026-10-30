@@ -1,14 +1,16 @@
 #pragma once
 
 #include <json_fwd.hpp>
+#include <optional>
 #include <string>
 #include <vector>
-#include <optional>
+
 #include "msg_base.hpp"
 
 using nlohmann::json;
 
-namespace msg{
+namespace msg
+{
 
 std::optional<Message> json_to_message(const json& j);
 
@@ -24,6 +26,6 @@ std::optional<Message> get_system_prompt(const std::string& path);
 
 std::optional<std::vector<Message>> load_conversation_history(const std::string& path);
 
-bool save_conversation_history(const std::vector<Message>& msgs,const std::string& path);
+bool save_conversation_history(const std::vector<Message>& msgs, const std::string& path);
 
-}
+}  // namespace msg

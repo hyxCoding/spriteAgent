@@ -1,5 +1,5 @@
 {
     "cmake.generator": "NMake Makefiles",
     "cmake.cmakePath": "C:/Program Files/CMake/bin/cmake.exe",
-    "cmake.makePath": "C:/Program Files (x86)/Microsoft Visual Studio/18/BuildTools/VC/Tools/MSVC/14.51.36231/bin/Hostx64/x64/cl.exe"
+    "cmake.makePath": "C:/Program Files (x86)/Microsoft Visual Studio/18/BuildTools/VC/Tools/MSVC/14.51.36231/bin/Hostx64/x64/nmake.exe"
 }

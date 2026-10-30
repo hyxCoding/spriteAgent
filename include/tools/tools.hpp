@@ -1,14 +1,15 @@
 #pragma once
 
-#include <json_fwd.hpp>
-#include <string>
-#include <map>
 #include <functional>
-#include "llm_client.hpp"   // 子代理要按值造一个 LLMClient,这里需要完整类型
+#include <json_fwd.hpp>
+#include <map>
+#include <string>
 
-class Tools {
-public:
+#include "llm_client.hpp"  // 子代理要按值造一个 LLMClient,这里需要完整类型
 
+class Tools
+{
+   public:
     Tools(const Tools&) = delete;
     Tools(Tools&&) = delete;
     Tools& operator=(const Tools&) = delete;
@@ -16,12 +17,13 @@ public:
 
     ~Tools() = default;
 
-    static Tools& instance() {
+    static Tools& instance()
+    {
         static Tools tools;
         return tools;
     }
 
-    std::string execute(const std::string& name,const std::string& argument);
+    std::string execute(const std::string& name, const std::string& argument);
 
     // 子代理用哪个客户端。默认返回 LLMClient{}(config.hpp 里的默认配置)。
     // 想让子代理跟随主代理的模型/密钥,启动时注入一次即可:
@@ -33,13 +35,14 @@ public:
     // parameters 是 JSON Schema,直接放进请求体
     nlohmann::json schema() const;
 
-private:
+   private:
     Tools();
 
     // 一个工具的注册信息:给模型看的说明 + 参数 JSON Schema 文本 + 真正的实现
-    struct Entry {
+    struct Entry
+    {
         std::string description;
-        std::string parameters;   // JSON Schema,注册时写死,取用时再解析
+        std::string parameters;  // JSON Schema,注册时写死,取用时再解析
         std::function<std::string(const std::string&)> fn;
     };
 

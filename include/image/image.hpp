@@ -8,8 +8,9 @@
 
 class ImageStitcher;
 
-class Image {
-public:
+class Image
+{
+   public:
     friend class ImageStitcher;
 
     Image();
@@ -22,8 +23,8 @@ public:
     Image& operator=(Image&& other) noexcept;
 
     // 直接写像素到文件。格式按扩展名选(png/jpg/bmp/tga),认不出按 png
-    static bool save(int w, int h, int channels, const unsigned char* data,
-                     const std::string& path);
+    static bool
+    save(int w, int h, int channels, const unsigned char* data, const std::string& path);
 
     // 去背景模型路径,默认 "models/u2netp.onnx"(相对工作目录)。
     // 必须在第一次 removeBackground 之前调用才生效
@@ -33,11 +34,26 @@ public:
     [[nodiscard]] bool load(const std::string& path);
     [[nodiscard]] bool save(const std::string& path) const;
 
-    int width() const { return m_width; }
-    int height() const { return m_height; }
-    int channels() const { return m_channels; }
-    bool hasAlpha() const { return m_channels == 4; }
-    bool empty() const { return !m_is_valid; }
+    int width() const
+    {
+        return m_width;
+    }
+    int height() const
+    {
+        return m_height;
+    }
+    int channels() const
+    {
+        return m_channels;
+    }
+    bool hasAlpha() const
+    {
+        return m_channels == 4;
+    }
+    bool empty() const
+    {
+        return !m_is_valid;
+    }
 
     bool resize(int w, int h);                 // 改尺寸(最近邻,像素风要的就是这个)
     bool crop(int x, int y, int w, int h);     // 裁剪
@@ -52,9 +68,13 @@ public:
     Image removeBackground_new() const;
     Image trim_new() const;
 
-private:
-    struct StbiImageDeleter {
-        void operator()(unsigned char* p) const noexcept { free(p); }
+   private:
+    struct StbiImageDeleter
+    {
+        void operator()(unsigned char* p) const noexcept
+        {
+            free(p);
+        }
     };
     using StbiImagePtr = std::unique_ptr<unsigned char, StbiImageDeleter>;
 

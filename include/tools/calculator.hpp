@@ -2,7 +2,8 @@
 
 #include <string>
 
-namespace Calculator {
+namespace Calculator
+{
 
 std::string add(const std::string& argument);
 

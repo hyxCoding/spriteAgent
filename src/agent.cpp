@@ -1,10 +1,12 @@
 #include "agent.hpp"
+
+#include <fstream>
+#include <utility>
+
 #include "encoding.hpp"
 #include "json.hpp"
 #include "message/message.hpp"
 #include "tools/tools.hpp"
-#include <fstream>
-#include <utility>
 
 using json = nlohmann::json;
 
@@ -15,73 +17,105 @@ using json = nlohmann::json;
 //                                      当前那条 user 指令单独保住,只压工具往返;
 //   3) 两者都不满足                   -> 说明体积来自若干条极长的工具调用/结果,
 //                                      把整段历史压成摘要,只留最后一条 user 当落脚点。
-void Agent::compact_context(std::vector<msg::Message>& msgs) {
+void Agent::compact_context(std::vector<msg::Message>& msgs)
+{
     // 0) 没有可用客户端或索引越界,什么都不做
-    if (m_current_client < 0 || m_current_client >= static_cast<int>(m_clients.size())) return;
+    if (m_current_client < 0 || m_current_client >= static_cast<int>(m_clients.size()))
+        return;
 
-    const int kKeepRounds = 3;   // 策略 1:保留最近几轮对话
-    const int kKeepTools  = 6;   // 策略 2:保留最近几次工具调用(一条 assistant 消息算一次)
+    const int kKeepRounds = 3;  // 策略 1:保留最近几轮对话
+    const int kKeepTools = 6;   // 策略 2:保留最近几次工具调用(一条 assistant 消息算一次)
 
     const std::size_t head = (!msgs.empty() && msgs.front().role == Role::System) ? 1 : 0;
-    if (msgs.size() <= head + 1) return;   // 除 system 外只有一条,没什么可压
+    if (msgs.size() <= head + 1)
+        return;  // 除 system 外只有一条,没什么可压
 
     // 1) 先摸清结构:轮次数、工具调用次数、最后一条 user 在哪
     std::size_t last_user = msgs.size();
     int rounds = 0;
     int tool_rounds = 0;
-    for (std::size_t i = head; i < msgs.size(); ++i) {
-        if (msgs[i].role == Role::User) {
+    for (std::size_t i = head; i < msgs.size(); ++i)
+    {
+        if (msgs[i].role == Role::User)
+        {
             ++rounds;
             last_user = i;
-        } else if (msgs[i].role == Role::Assistant && !msgs[i].tool_calls.empty()) {
+        }
+        else if (msgs[i].role == Role::Assistant && !msgs[i].tool_calls.empty())
+        {
             ++tool_rounds;
         }
     }
 
     // 2) 按顺序选策略,定下切点 split 和「最后一条 user 是否单独保住」
-    std::size_t split = msgs.size();   // 尾部原文从 split 开始
-    bool keep_user = false;            // 最后一条 user 提到摘要后面原样保留
+    std::size_t split = msgs.size();  // 尾部原文从 split 开始
+    bool keep_user = false;           // 最后一条 user 提到摘要后面原样保留
 
-    if (rounds > kKeepRounds) {
+    if (rounds > kKeepRounds)
+    {
         // 策略 1:从后往前数第 kKeepRounds 条 user,它之前(不含)的全压掉
         //        必须切在 user 上,否则尾部可能以孤立的 role=tool 开头,请求直接不合法
         int seen = 0;
-        for (std::size_t i = msgs.size(); i-- > head; ) {
-            if (msgs[i].role == Role::User && ++seen == kKeepRounds) { split = i; break; }
+        for (std::size_t i = msgs.size(); i-- > head;)
+        {
+            if (msgs[i].role == Role::User && ++seen == kKeepRounds)
+            {
+                split = i;
+                break;
+            }
         }
-    } else if (tool_rounds > kKeepTools) {
+    }
+    else if (tool_rounds > kKeepTools)
+    {
         // 策略 2:从后往前数第 kKeepTools 条带 tool_calls 的 assistant,切在它身上
         int seen = 0;
-        for (std::size_t i = msgs.size(); i-- > head; ) {
+        for (std::size_t i = msgs.size(); i-- > head;)
+        {
             if (msgs[i].role == Role::Assistant && !msgs[i].tool_calls.empty()
-                && ++seen == kKeepTools) { split = i; break; }
+                && ++seen == kKeepTools)
+            {
+                split = i;
+                break;
+            }
         }
         // 当前任务指令不能跟着压掉:它落在切点之前就单独提到摘要后面保留
         keep_user = (last_user < split);
-    } else {
+    }
+    else
+    {
         // 策略 3:整段历史都进摘要,只留最后一条 user 当落脚点
         split = msgs.size();
         keep_user = (last_user < msgs.size());
     }
 
-    if (split <= head) return;   // 切点在最前,没有可压的内容
+    if (split <= head)
+        return;  // 切点在最前,没有可压的内容
 
-    const std::size_t kMaxMsgChars   = 2000;    // 摘要输入里单条消息最多取多少字符
-    const std::size_t kMaxTotalChars = 40000;   // 摘要输入总字符上限
+    const std::size_t kMaxMsgChars = 2000;     // 摘要输入里单条消息最多取多少字符
+    const std::size_t kMaxTotalChars = 40000;  // 摘要输入总字符上限
 
     // 按字符边界截断,别把中文切成半个
-    auto clip = [](const std::string& s, std::size_t n) {
-        if (s.size() <= n) return s;
+    auto clip = [](const std::string& s, std::size_t n)
+    {
+        if (s.size() <= n)
+            return s;
         std::size_t cut = n;
-        while (cut > 0 && (static_cast<unsigned char>(s[cut]) & 0xC0) == 0x80) --cut;
+        while (cut > 0 && (static_cast<unsigned char>(s[cut]) & 0xC0) == 0x80)
+            --cut;
         return s.substr(0, cut) + "...";
     };
-    auto role_name = [](Role r) -> const char* {
-        switch (r) {
-            case Role::System:    return "system";
-            case Role::User:      return "user";
-            case Role::Assistant: return "assistant";
-            case Role::Tool:      return "tool";
+    auto role_name = [](Role r) -> const char*
+    {
+        switch (r)
+        {
+        case Role::System:
+            return "system";
+        case Role::User:
+            return "user";
+        case Role::Assistant:
+            return "assistant";
+        case Role::Tool:
+            return "tool";
         }
         return "unknown";
     };
@@ -89,30 +123,38 @@ void Agent::compact_context(std::vector<msg::Message>& msgs) {
     // 3) 把要压的部分拍平成纯文本;tool_calls 也带上,不然摘要不知道调过哪些工具
     std::vector<std::string> lines;
     lines.reserve(split - head);
-    for (std::size_t i = head; i < split; ++i) {
-        if (keep_user && i == last_user) continue;   // 这条已经原样保留,不再进摘要
+    for (std::size_t i = head; i < split; ++i)
+    {
+        if (keep_user && i == last_user)
+            continue;  // 这条已经原样保留,不再进摘要
         const msg::Message& m = msgs[i];
         std::string body = msg::text_of(m);
-        for (const auto& tc : m.tool_calls) {
+        for (const auto& tc : m.tool_calls)
+        {
             body += " [调用工具 " + tc.name + " 参数 " + clip(tc.arguments, 300) + "]";
         }
-        if (body.empty()) continue;   // 纯图片/音频消息,没有可摘的文本
+        if (body.empty())
+            continue;  // 纯图片/音频消息,没有可摘的文本
         lines.push_back(std::string(role_name(m.role)) + ": " + clip(body, kMaxMsgChars));
     }
-    if (lines.empty()) return;
+    if (lines.empty())
+        return;
 
     // 超预算时丢更早的,保住离当前最近的部分
     std::size_t begin = lines.size();
     std::size_t total = 0;
-    while (begin > 0) {
+    while (begin > 0)
+    {
         const std::size_t need = lines[begin - 1].size() + 1;
-        if (total + need > kMaxTotalChars) break;
+        if (total + need > kMaxTotalChars)
+            break;
         total += need;
         --begin;
     }
     std::string transcript;
     transcript.reserve(total);
-    for (std::size_t i = begin; i < lines.size(); ++i) {
+    for (std::size_t i = begin; i < lines.size(); ++i)
+    {
         transcript += lines[i];
         transcript += '\n';
     }
@@ -129,47 +171,60 @@ void Agent::compact_context(std::vector<msg::Message>& msgs) {
 
     json req = json::array();
     req.push_back({{"role", "system"}, {"content", kPrompt}});
-    req.push_back({{"role", "user"},   {"content", transcript}});
+    req.push_back({{"role", "user"}, {"content", transcript}});
 
     auto reply = m_clients[m_current_client].chat(req, json::array());
-    if (!reply) return;                       // 摘要请求失败就放弃这次压缩
+    if (!reply)
+        return;  // 摘要请求失败就放弃这次压缩
     auto summarized = msg::json_to_message(*reply);
-    if (!summarized) return;
+    if (!summarized)
+        return;
     const std::string summary = msg::text_of(*summarized);
-    if (summary.empty()) return;              // 空摘要会把历史直接抹掉,宁可不压
+    if (summary.empty())
+        return;  // 空摘要会把历史直接抹掉,宁可不压
 
     // 5) 重组:system + 摘要 + (原样保留的最后一条 user) + 尾部原文
     //    摘要在前、指令在后,模型更容易抓住当前该做什么
     std::vector<msg::Message> compacted;
     compacted.reserve(head + 1 + (keep_user ? 1 : 0) + (msgs.size() - split));
-    for (std::size_t i = 0; i < head; ++i) compacted.push_back(std::move(msgs[i]));
+    for (std::size_t i = 0; i < head; ++i)
+        compacted.push_back(std::move(msgs[i]));
     compacted.push_back(msg::make_text_message(
         Role::User,
         "[上下文摘要]以下是本次会话早前内容的摘要,请据此继续,不要重复已完成的工作:\n" + summary));
-    if (keep_user) compacted.push_back(std::move(msgs[last_user]));
-    for (std::size_t i = split; i < msgs.size(); ++i) compacted.push_back(std::move(msgs[i]));
+    if (keep_user)
+        compacted.push_back(std::move(msgs[last_user]));
+    for (std::size_t i = split; i < msgs.size(); ++i)
+        compacted.push_back(std::move(msgs[i]));
     msgs = std::move(compacted);
 }
 
-Agent::Agent(bool is_subagent) {
-    if(is_subagent) {
+Agent::Agent(bool is_subagent)
+{
+    if (is_subagent)
+    {
         m_isSubagent = true;
         m_max_turns = 20;
         m_system_prompt = msg::get_system_prompt("subagent_system_prompt.json");
     }
 
-    else {
+    else
+    {
         m_isSubagent = false;
         m_max_turns = 200;
         m_system_prompt = msg::get_system_prompt("system_prompt.json");
     }
-
 }
 
-void Agent::add_client(const LLMClient& client) { m_clients.push_back(client); }
+void Agent::add_client(const LLMClient& client)
+{
+    m_clients.push_back(client);
+}
 
-bool Agent::switch_client(int index) {
-    if (index >= 0 && index < m_clients.size()) {
+bool Agent::switch_client(int index)
+{
+    if (index >= 0 && index < m_clients.size())
+    {
         m_current_client = index;
         return true;
     }
@@ -178,27 +233,32 @@ bool Agent::switch_client(int index) {
 
 // 从 json 文件加载 LLM 配置:configs 逐条建成 LLMClient,use 指定启用第几条(从 1 开始)。
 // 只做取值,不做字段校验;配置写错了就让它请求失败暴露出来。
-bool Agent::load_config(const std::string& path) {
+bool Agent::load_config(const std::string& path)
+{
     std::ifstream f(encoding::to_path(path));
-    if (!f.is_open()) return false;
+    if (!f.is_open())
+        return false;
 
     json j = json::parse(f, nullptr, false);
-    if (j.is_discarded()) return false;
+    if (j.is_discarded())
+        return false;
 
     m_clients.clear();
-    for (const auto& c : j["configs"]) {
+    for (const auto& c : j["configs"])
+    {
         // host 里可能带协议头,LLMConfig 只存裸主机名
         std::string host = c.value("host", "");
         const auto scheme = host.find("://");
-        if (scheme != std::string::npos) host.erase(0, scheme + 3);
+        if (scheme != std::string::npos)
+            host.erase(0, scheme + 3);
 
         LLMClient client;
-        client.context_length       = c.value("context_length", 128) * 1024;   // 配置里单位是 K
+        client.context_length = c.value("context_length", 128) * 1024;  // 配置里单位是 K
         client.compaction_threshold = c.value("compaction_threshold", 0.9f);
-        client.config.host    = std::move(host);
-        client.config.port    = c.value("port", 443);   // 没写就用 443
-        client.config.path    = c.value("path", "");
-        client.config.model   = c.value("model", "");
+        client.config.host = std::move(host);
+        client.config.port = c.value("port", 443);  // 没写就用 443
+        client.config.path = c.value("path", "");
+        client.config.model = c.value("model", "");
         client.config.api_key = c.value("api_key", "");
         m_clients.push_back(std::move(client));
     }
@@ -207,12 +267,16 @@ bool Agent::load_config(const std::string& path) {
     return switch_client(j.value("use", 1) - 1);
 }
 
-std::string Agent::run(const std::string& user_input) {
-    if (m_clients.empty()) return "当前无可用代理";
+std::string Agent::run(const std::string& user_input)
+{
+    if (m_clients.empty())
+        return "当前无可用代理";
 
     // 系统提示词统一从 message 模块取,只在开头插一次
-    if (m_msgs.empty() || m_msgs.front().role != Role::System) {
-        if (!m_system_prompt) return "读取系统提示词失败";
+    if (m_msgs.empty() || m_msgs.front().role != Role::System)
+    {
+        if (!m_system_prompt)
+            return "读取系统提示词失败";
         m_msgs.insert(m_msgs.begin(), *m_system_prompt);
     }
 
@@ -222,67 +286,79 @@ std::string Agent::run(const std::string& user_input) {
     const json tools = Tools::instance().schema();
 
     int cnt = 0;
-    while(cnt++ < m_max_turns) {
+    while (cnt++ < m_max_turns)
+    {
         // 0) 压缩上下文
-        if(m_clients[m_current_client].needCompaction) {
+        if (m_clients[m_current_client].needCompaction)
+        {
             compact_context(m_msgs);
             m_clients[m_current_client].needCompaction = false;
         }
 
-
         // 1) 组装标准 messages 数组
         json messages = json::array();
-        for (const auto& m : m_msgs) {
+        for (const auto& m : m_msgs)
+        {
             auto jm = msg::message_to_json(m);
-            if (!jm) continue;   // 非法 part(比如空 data 的图片)整条跳过,别把 null 塞进请求
+            if (!jm)
+                continue;  // 非法 part(比如空 data 的图片)整条跳过,别把 null 塞进请求
             messages.push_back(std::move(*jm));
         }
 
         // 2) 发请求,拿回 choices[0].message
         auto reply = m_clients[m_current_client].chat(messages, tools);
-        if (!reply) {
+        if (!reply)
+        {
             return "代理请求失败";
         }
 
         auto m = msg::json_to_message(*reply);
-        if (!m || m->role != Role::Assistant) {
-
-            if(m_debuger) m_debuger(*reply);
+        if (!m || m->role != Role::Assistant)
+        {
+            if (m_debuger)
+                m_debuger(*reply);
 
             return "错误,模型返回的 assistant 消息不合法";
         }
-        m_msgs.push_back(*m);   // assistant 消息(含 tool_calls)先进历史,标准要求如此
+        m_msgs.push_back(*m);  // assistant 消息(含 tool_calls)先进历史,标准要求如此
 
         // 3) 没有工具调用,任务结束
-        if (m->tool_calls.empty()) {
-            return msg::text_of(*m);   // 图片/音频 part 不参与返回文本
+        if (m->tool_calls.empty())
+        {
+            return msg::text_of(*m);  // 图片/音频 part 不参与返回文本
         }
 
         // 4) 每个 tool_call 回一条 role=tool 消息,id 一一对应
-        for (const auto& tc : m->tool_calls) {
+        for (const auto& tc : m->tool_calls)
+        {
             msg::Message tool_msg = msg::make_text_message(
                 Role::Tool, Tools::instance().execute(tc.name, tc.arguments));
             tool_msg.tool_call_id = tc.id;
             m_msgs.push_back(std::move(tool_msg));
         }
 
-        if(m_reporter) m_reporter(msg::text_of(*m)); // 汇报进度
+        if (m_reporter)
+            m_reporter(msg::text_of(*m));  // 汇报进度
     }
     return "未在规定次数内完成任务";
 }
 
 // 用文件里的对话替换当前上下文。
 // system 提示词以本 agent 自己的为准:文件里存的旧 system 直接丢掉,换成当前这条。
-bool Agent::load_context(const std::string& path) {
-    
+bool Agent::load_context(const std::string& path)
+{
     auto loaded = msg::load_conversation_history(path);
-    if (!loaded) return false;
+    if (!loaded)
+        return false;
 
     std::vector<msg::Message> msgs;
     msgs.reserve(loaded->size() + 1);
-    if (m_system_prompt) msgs.push_back(*m_system_prompt);
-    for (auto& m : *loaded) {
-        if (m.role == Role::System) continue;
+    if (m_system_prompt)
+        msgs.push_back(*m_system_prompt);
+    for (auto& m : *loaded)
+    {
+        if (m.role == Role::System)
+            continue;
         msgs.push_back(std::move(m));
     }
 
@@ -291,15 +367,17 @@ bool Agent::load_context(const std::string& path) {
 }
 
 // 把当前上下文写到文件(含首条 system)
-bool Agent::save_context(const std::string& path) {
+bool Agent::save_context(const std::string& path)
+{
     return msg::save_conversation_history(m_msgs, path);
 }
 
-
-std::vector<std::string> Agent::client_names() const {
+std::vector<std::string> Agent::client_names() const
+{
     std::vector<std::string> names;
     names.reserve(m_clients.size());
-    for (const auto& c : m_clients) {
+    for (const auto& c : m_clients)
+    {
         names.push_back(c.config.model);
     }
     return names;

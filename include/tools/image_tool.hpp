@@ -2,6 +2,7 @@
 
 #include <functional>
 #include <string>
+
 #include "llm_client.hpp"
 
 // 图片工具。内部只负责"解析参数 -> 调 Image / ImageStitcher 的方法 -> 写盘 -> 返回一句描述",
@@ -11,14 +12,16 @@
 //   * 所有编辑类工具都接受可选字段 out_path;省略就覆盖原图。
 //   * 写盘走"先写 <name>.tmp.<ext> -> 删旧图 -> 改名成目标",任何一步失败原图都还在。
 //   * 失败一律返回以 "错误:" 开头的文本,不抛异常。
-namespace ImageTool {
+namespace ImageTool
+{
 
 // 工具入口:入参是 JSON 字符串 {"path":"图片路径","requirement":"图片处理要求"}
 // provider 由调用方注入,内部现取一个视觉模型客户端(视觉模型不一定和主代理同一个);
 // 传 provider 而不是现成的 client,是为了在没配置时能给出提示,而不是直接 bad_function_call
 // 返回视觉模型按要求处理图片后的文本结果
 // 失败返回以 "错误:" 开头的说明文本
-std::string recognize_image(const std::string& argument, const std::function<LLMClient()>& provider);
+std::string recognize_image(const std::string& argument,
+                            const std::function<LLMClient()>& provider);
 
 // ---------- 图像编辑 ----------
 
@@ -49,4 +52,4 @@ std::string image_remove_bg(const std::string& argument);
 // 不做抠图:需要透明背景请先对每帧调 image_remove_bg
 std::string image_stitch(const std::string& argument);
 
-}
+}  // namespace ImageTool

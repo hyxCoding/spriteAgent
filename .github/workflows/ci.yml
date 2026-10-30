@@ -1,3 +1,14 @@
+# ============================================================
+# CI
+#
+# 依赖全部下载到 $GITHUB_WORKSPACE/third_party/，再用 -DTHIRD_PARTY_DIR 覆盖
+# cmake/ThirdParty.cmake 里默认的 D:/third_party，所以本地开发环境完全不受影响，
+# CMake 一行都不用改。
+#
+# 目录名严格对齐 cmake/ThirdParty.cmake 里写死的那几个（解压后统一改名），
+# 不依赖 GitHub archive 解出来的顶层目录叫什么。
+# ============================================================
+
 name: CI
 
 on:
@@ -6,37 +17,20 @@ on:
   pull_request:
     branches: [main]
 
+env:
+  # 用正斜杠：CMake 认，PowerShell 也认
+  THIRD_PARTY_DIR: ${{ github.workspace }}/third_party
+  OPENSSL_ROOT_DIR: ${{ github.workspace }}/third_party/openssl-win64-v3.5.8
+
+  # TODO 地址文件里只给了 https://github.com/openssl/openssl.git，没给版本。
+  #      这个 tag 是按 CMake 里的 openssl-win64-v3.5.8 推的，不对就改这里。
+  OPENSSL_TAG: openssl-3.5.8
+
 jobs:
-  # ========== 1. 代码质量检查（Linux） ==========
+  # ========== 1. 代码质量 ==========
+  # 跑在 Windows 上而不是 ubuntu：依赖里有 onnxruntime-win-x64 和 MSVC 版 OpenSSL，
+  # ubuntu 上凑不齐 cmake/ThirdParty.cmake 要求的那套文件，configure 阶段就会挂。
   lint:
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: Install tools
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y clang-format clang-tidy cppcheck ninja-build cmake
-
-      - name: Format check
-        run: |
-          find src include tests examples \( -name '*.cpp' -o -name '*.hpp' \) -print0 | \
-          xargs -0 clang-format --dry-run --Werror
-
-      - name: Configure (generate compile_commands.json)
-        run: cmake -B build/debug -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
-
-      - name: cppcheck
-        run: |
-          cppcheck --project=build/debug/compile_commands.json \
-            --enable=warning,performance,portability \
-            --suppress=missingIncludeSystem \
-            --suppress=unusedFunction \
-            -i build -i third_party
-
-  # ========== 2. 构建 + 测试（Windows MSVC） ==========
-  build-and-test:
     runs-on: windows-latest
     steps:
       - name: Checkout
@@ -45,28 +39,164 @@ jobs:
       - name: Setup MSVC
         uses: ilammy/msvc-dev-cmd@v1
 
-      - name: Install LLVM + Ninja
+      - name: Install tools
+        run: choco install llvm cppcheck ninja -y --no-progress
+
+      - name: Cache third_party
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.THIRD_PARTY_DIR }}
+          key: ${{ runner.os }}-thirdparty-gtest1.18-json3.12-httplib0.61-ort1.19-${{ env.OPENSSL_TAG }}
+
+      - name: Fetch third-party deps
+        shell: pwsh
         run: |
-          choco install llvm ninja -y
+          $ErrorActionPreference = "Stop"
+          $tp = $env:THIRD_PARTY_DIR
+          New-Item -ItemType Directory -Force -Path $tp | Out-Null
 
+          # ---------- nlohmann/json：两个单头文件 ----------
+          New-Item -ItemType Directory -Force -Path "$tp/nlohmann_json" | Out-Null
+          if (-not (Test-Path "$tp/nlohmann_json/json.hpp")) {
+              Invoke-WebRequest -UseBasicParsing `
+                  "https://github.com/nlohmann/json/releases/download/v3.12.0/json.hpp" `
+                  -OutFile "$tp/nlohmann_json/json.hpp"
+          }
+          if (-not (Test-Path "$tp/nlohmann_json/json_fwd.hpp")) {
+              Invoke-WebRequest -UseBasicParsing `
+                  "https://github.com/nlohmann/json/releases/download/v3.12.0/json_fwd.hpp" `
+                  -OutFile "$tp/nlohmann_json/json_fwd.hpp"
+          }
+
+          # ---------- 解压型依赖 ----------
+          # archive 顶层目录叫什么都不管，取出来改成 CMake 期望的名字
+          function Get-Dep {
+              param([string]$Url, [string]$Name)
+              $dest = Join-Path $tp $Name
+              if (Test-Path $dest) { Write-Host "$Name 已存在，跳过"; return }
+
+              $zip = Join-Path $env:RUNNER_TEMP "$Name.zip"
+              $tmp = Join-Path $env:RUNNER_TEMP "$Name.tmp"
+              Invoke-WebRequest -UseBasicParsing $Url -OutFile $zip
+              Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
+              Expand-Archive -Path $zip -DestinationPath $tmp -Force
+
+              $inner = Get-ChildItem $tmp -Directory | Select-Object -First 1
+              if (-not $inner) { throw "$Name 解压后没有顶层目录" }
+              Move-Item $inner.FullName $dest
+              Write-Host "$Name <- $($inner.Name)"
+          }
+
+          Get-Dep "https://github.com/google/googletest/archive/refs/tags/v1.18.0.zip" `
+                  "googletest-1.18.0"
+          Get-Dep "https://github.com/yhirose/cpp-httplib/archive/refs/tags/v0.61.0.zip" `
+                  "cpp-httplib-0.61.0"
+          Get-Dep "https://github.com/microsoft/onnxruntime/releases/download/v1.19.0/onnxruntime-win-x64-1.19.0.zip" `
+                  "onnxruntime-win-x64-1.19.0"
+
+          # ---------- stb：仓库根目录就是头文件 ----------
+          if (-not (Test-Path "$tp/stb/stb_image.h")) {
+              git clone --depth 1 https://github.com/nothings/stb.git "$tp/stb"
+          }
+
+          # ---------- OpenSSL：源码编译 ----------
+          # CMake 里 OPENSSL_ROOT 写死成 openssl-win64-v3.5.8，prefix 必须是这个路径
+          $ssl = $env:OPENSSL_ROOT_DIR
+          if (-not (Test-Path "$ssl/lib/VC/x64/MD/libssl.lib")) {
+              $src = Join-Path $env:RUNNER_TEMP "openssl-src"
+              Remove-Item $src -Recurse -Force -ErrorAction SilentlyContinue
+              git clone --depth 1 --branch $env:OPENSSL_TAG `
+                  https://github.com/openssl/openssl.git $src
+              if ($LASTEXITCODE -ne 0) { throw "clone OpenSSL 失败，检查 OPENSSL_TAG" }
+
+              Push-Location $src
+              perl Configure VC-WIN64A no-tests no-apps `
+                  --prefix="$ssl" --openssldir="$ssl/ssl"
+              if ($LASTEXITCODE -ne 0) { Pop-Location; throw "OpenSSL Configure 失败" }
+
+              nmake
+              if ($LASTEXITCODE -ne 0) { Pop-Location; throw "OpenSSL nmake 失败" }
+
+              nmake install
+              if ($LASTEXITCODE -ne 0) { Pop-Location; throw "OpenSSL nmake install 失败" }
+              Pop-Location
+
+              # nmake install 出来的是 lib/libssl.lib，CMake 要的是 lib/VC/x64/MD/
+              # （那是预编译包的排法），这里手动摆过去
+              New-Item -ItemType Directory -Force -Path "$ssl/lib/VC/x64/MD" | Out-Null
+              Copy-Item "$ssl/lib/libssl.lib"    "$ssl/lib/VC/x64/MD/" -Force
+              Copy-Item "$ssl/lib/libcrypto.lib" "$ssl/lib/VC/x64/MD/" -Force
+
+              # TODO 产物 DLL 名：这里假设是 libssl-3-x64.dll / libcrypto-3-x64.dll。
+              #      如果你本地编出来的不是这个名字，改 CMake 里那两行，或者在这里重命名。
+          }
+
+          # ---------- 自检：和 cmake/ThirdParty.cmake 的检查一一对应 ----------
+          # 提前挂掉，省得等到 configure 才报
+          $need = @(
+              "$tp/stb/stb_image.h"
+              "$tp/stb/stb_image_write.h"
+              "$tp/nlohmann_json/json.hpp"
+              "$tp/cpp-httplib-0.61.0/httplib.h"
+              "$tp/onnxruntime-win-x64-1.19.0/include/onnxruntime_cxx_api.h"
+              "$tp/onnxruntime-win-x64-1.19.0/lib/onnxruntime.lib"
+              "$tp/onnxruntime-win-x64-1.19.0/lib/onnxruntime.dll"
+              "$tp/openssl-win64-v3.5.8/include/openssl/ssl.h"
+              "$tp/openssl-win64-v3.5.8/lib/VC/x64/MD/libssl.lib"
+              "$tp/openssl-win64-v3.5.8/lib/VC/x64/MD/libcrypto.lib"
+              "$tp/openssl-win64-v3.5.8/bin/libssl-3-x64.dll"
+              "$tp/openssl-win64-v3.5.8/bin/libcrypto-3-x64.dll"
+          )
+          $missing = $need | Where-Object { -not (Test-Path $_) }
+          if ($missing) {
+              $missing | ForEach-Object { Write-Host "MISSING: $_" }
+              throw "依赖文件缺失，见上面列表"
+          }
+          Write-Host "依赖就绪: $tp"
+
+      # 只为生成 compile_commands.json 给 clang-tidy / cppcheck 用，不编译
       - name: Configure
-        run: cmake -B build/debug -G Ninja -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTS=ON -DBUILD_EXAMPLES=ON
+        run: >
+          cmake -B build/lint -G Ninja
+          -DCMAKE_BUILD_TYPE=Debug
+          -DTHIRD_PARTY_DIR="$env:THIRD_PARTY_DIR"
+          -DGOOGLETEST_DIR="$env:THIRD_PARTY_DIR/googletest-1.18.0"
+          -DBUILD_TESTS=ON
+          -DBUILD_EXAMPLES=OFF
 
-      - name: Build
-        run: cmake --build build/debug
-
-      - name: Test
-        run: ctest --test-dir build/debug --output-on-failure
+      - name: clang-format check
+        shell: bash
+        run: |
+          find src include tests examples \( -name '*.cpp' -o -name '*.hpp' \) -print0 \
+            | xargs -0 "/c/Program Files/LLVM/bin/clang-format.exe" --dry-run --Werror
 
       - name: clang-tidy
         shell: bash
         run: |
-          find src \( -name '*.cpp' \) -print0 | \
-          xargs -0 "/c/Program Files/LLVM/bin/clang-tidy.exe" -p build/debug
+          find src \( -name '*.cpp' \) -print0 \
+            | xargs -0 "/c/Program Files/LLVM/bin/clang-tidy.exe" -p build/lint
 
-  # ========== 3. ASan（Windows MSVC） ==========
-  asan:
+      - name: cppcheck
+        run: >
+          cppcheck --project=build/lint/compile_commands.json
+          --enable=warning,performance,portability
+          --suppress=missingIncludeSystem
+          --suppress=unusedFunction
+          -i build -i third_party
+
+  # ========== 2. 构建 + 测试 ==========
+  build-and-test:
     runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: debug
+            build_dir: build/debug
+            extra_args: ""
+          - name: asan
+            build_dir: build/asan
+            extra_args: "-DENABLE_ASAN=ON"
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -75,13 +205,123 @@ jobs:
         uses: ilammy/msvc-dev-cmd@v1
 
       - name: Install Ninja
-        run: choco install ninja -y
+        run: choco install ninja -y --no-progress
 
-      - name: Configure with ASan
-        run: cmake -B build/asan -G Ninja -DCMAKE_BUILD_TYPE=Debug -DENABLE_ASAN=ON
+      - name: Cache third_party
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.THIRD_PARTY_DIR }}
+          key: ${{ runner.os }}-thirdparty-gtest1.18-json3.12-httplib0.61-ort1.19-${{ env.OPENSSL_TAG }}
+
+      # 和 lint 里那段完全一致：缓存命中时全部跳过，OpenSSL 也不会重编
+      - name: Fetch third-party deps
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $tp = $env:THIRD_PARTY_DIR
+          New-Item -ItemType Directory -Force -Path $tp | Out-Null
+
+          New-Item -ItemType Directory -Force -Path "$tp/nlohmann_json" | Out-Null
+          if (-not (Test-Path "$tp/nlohmann_json/json.hpp")) {
+              Invoke-WebRequest -UseBasicParsing `
+                  "https://github.com/nlohmann/json/releases/download/v3.12.0/json.hpp" `
+                  -OutFile "$tp/nlohmann_json/json.hpp"
+          }
+          if (-not (Test-Path "$tp/nlohmann_json/json_fwd.hpp")) {
+              Invoke-WebRequest -UseBasicParsing `
+                  "https://github.com/nlohmann/json/releases/download/v3.12.0/json_fwd.hpp" `
+                  -OutFile "$tp/nlohmann_json/json_fwd.hpp"
+          }
+
+          function Get-Dep {
+              param([string]$Url, [string]$Name)
+              $dest = Join-Path $tp $Name
+              if (Test-Path $dest) { Write-Host "$Name 已存在，跳过"; return }
+
+              $zip = Join-Path $env:RUNNER_TEMP "$Name.zip"
+              $tmp = Join-Path $env:RUNNER_TEMP "$Name.tmp"
+              Invoke-WebRequest -UseBasicParsing $Url -OutFile $zip
+              Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
+              Expand-Archive -Path $zip -DestinationPath $tmp -Force
+
+              $inner = Get-ChildItem $tmp -Directory | Select-Object -First 1
+              if (-not $inner) { throw "$Name 解压后没有顶层目录" }
+              Move-Item $inner.FullName $dest
+              Write-Host "$Name <- $($inner.Name)"
+          }
+
+          Get-Dep "https://github.com/google/googletest/archive/refs/tags/v1.18.0.zip" `
+                  "googletest-1.18.0"
+          Get-Dep "https://github.com/yhirose/cpp-httplib/archive/refs/tags/v0.61.0.zip" `
+                  "cpp-httplib-0.61.0"
+          Get-Dep "https://github.com/microsoft/onnxruntime/releases/download/v1.19.0/onnxruntime-win-x64-1.19.0.zip" `
+                  "onnxruntime-win-x64-1.19.0"
+
+          if (-not (Test-Path "$tp/stb/stb_image.h")) {
+              git clone --depth 1 https://github.com/nothings/stb.git "$tp/stb"
+          }
+
+          $ssl = $env:OPENSSL_ROOT_DIR
+          if (-not (Test-Path "$ssl/lib/VC/x64/MD/libssl.lib")) {
+              $src = Join-Path $env:RUNNER_TEMP "openssl-src"
+              Remove-Item $src -Recurse -Force -ErrorAction SilentlyContinue
+              git clone --depth 1 --branch $env:OPENSSL_TAG `
+                  https://github.com/openssl/openssl.git $src
+              if ($LASTEXITCODE -ne 0) { throw "clone OpenSSL 失败，检查 OPENSSL_TAG" }
+
+              Push-Location $src
+              perl Configure VC-WIN64A no-tests no-apps `
+                  --prefix="$ssl" --openssldir="$ssl/ssl"
+              if ($LASTEXITCODE -ne 0) { Pop-Location; throw "OpenSSL Configure 失败" }
+
+              nmake
+              if ($LASTEXITCODE -ne 0) { Pop-Location; throw "OpenSSL nmake 失败" }
+
+              nmake install
+              if ($LASTEXITCODE -ne 0) { Pop-Location; throw "OpenSSL nmake install 失败" }
+              Pop-Location
+
+              New-Item -ItemType Directory -Force -Path "$ssl/lib/VC/x64/MD" | Out-Null
+              Copy-Item "$ssl/lib/libssl.lib"    "$ssl/lib/VC/x64/MD/" -Force
+              Copy-Item "$ssl/lib/libcrypto.lib" "$ssl/lib/VC/x64/MD/" -Force
+          }
+
+          $need = @(
+              "$tp/stb/stb_image.h"
+              "$tp/stb/stb_image_write.h"
+              "$tp/nlohmann_json/json.hpp"
+              "$tp/cpp-httplib-0.61.0/httplib.h"
+              "$tp/onnxruntime-win-x64-1.19.0/include/onnxruntime_cxx_api.h"
+              "$tp/onnxruntime-win-x64-1.19.0/lib/onnxruntime.lib"
+              "$tp/onnxruntime-win-x64-1.19.0/lib/onnxruntime.dll"
+              "$tp/openssl-win64-v3.5.8/include/openssl/ssl.h"
+              "$tp/openssl-win64-v3.5.8/lib/VC/x64/MD/libssl.lib"
+              "$tp/openssl-win64-v3.5.8/lib/VC/x64/MD/libcrypto.lib"
+              "$tp/openssl-win64-v3.5.8/bin/libssl-3-x64.dll"
+              "$tp/openssl-win64-v3.5.8/bin/libcrypto-3-x64.dll"
+          )
+          $missing = $need | Where-Object { -not (Test-Path $_) }
+          if ($missing) {
+              $missing | ForEach-Object { Write-Host "MISSING: $_" }
+              throw "依赖文件缺失，见上面列表"
+          }
+          Write-Host "依赖就绪: $tp"
+
+      # 不用 --preset：CMakePresets.json 里 cl.exe 写的是本机的绝对路径
+      # （VS 18 / MSVC 14.51.36231），runner 上没有那个路径。
+      # 这里让 CMake 自己找编译器，msvc-dev-cmd 已经把环境准备好了。
+      - name: Configure
+        run: >
+          cmake -B ${{ matrix.build_dir }} -G Ninja
+          -DCMAKE_BUILD_TYPE=Debug
+          -DTHIRD_PARTY_DIR="$env:THIRD_PARTY_DIR"
+          -DGOOGLETEST_DIR="$env:THIRD_PARTY_DIR/googletest-1.18.0"
+          -DBUILD_TESTS=ON
+          -DBUILD_EXAMPLES=OFF
+          ${{ matrix.extra_args }}
 
       - name: Build
-        run: cmake --build build/asan
+        run: cmake --build ${{ matrix.build_dir }}
 
-      - name: Test with ASan
-        run: ctest --test-dir build/asan --output-on-failure
+      - name: Test
+        run: ctest --test-dir ${{ matrix.build_dir }} --output-on-failure

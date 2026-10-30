@@ -7,10 +7,20 @@
   },
   "configurePresets": [
     {
+      "name": "msvc-nmake",
+      "hidden": true,
+      "description": "所有配置共用的工具链:NMake + 指定 cl.exe。单配置生成器,运行时 DLL 和 exe 在同一目录",
+      "generator": "NMake Makefiles",
+      "cacheVariables": {
+        "CMAKE_C_COMPILER": "C:/Program Files (x86)/Microsoft Visual Studio/18/BuildTools/VC/Tools/MSVC/14.51.36231/bin/Hostx64/x64/cl.exe",
+        "CMAKE_CXX_COMPILER": "C:/Program Files (x86)/Microsoft Visual Studio/18/BuildTools/VC/Tools/MSVC/14.51.36231/bin/Hostx64/x64/cl.exe"
+      }
+    },
+    {
       "name": "debug",
       "displayName": "Debug",
-      "description": "Debug build with tests and examples",
-      "generator": "Ninja",
+      "description": "Debug build with tests",
+      "inherits": "msvc-nmake",
       "binaryDir": "${sourceDir}/build/debug",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Debug",
@@ -22,12 +32,12 @@
       "name": "release",
       "displayName": "Release",
       "description": "Release build without tests and examples",
-      "generator": "NMake Makefiles",
+      "inherits": "msvc-nmake",
       "binaryDir": "${sourceDir}/build/release",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release",
-        "CMAKE_C_COMPILER": "C:/Program Files (x86)/Microsoft Visual Studio/18/BuildTools/VC/Tools/MSVC/14.51.36231/bin/Hostx64/x64/cl.exe",
-        "CMAKE_CXX_COMPILER": "C:/Program Files (x86)/Microsoft Visual Studio/18/BuildTools/VC/Tools/MSVC/14.51.36231/bin/Hostx64/x64/cl.exe"
+        "BUILD_TESTS": "OFF",
+        "BUILD_EXAMPLES": "OFF"
       }
     },
     {
