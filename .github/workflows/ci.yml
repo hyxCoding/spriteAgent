@@ -7,6 +7,8 @@
 #
 # 目录名严格对齐 cmake/ThirdParty.cmake 里写死的那几个（解压后统一改名），
 # 不依赖 GitHub archive 解出来的顶层目录叫什么。
+#
+# 依赖准备拆成 4 个独立 step，卡在哪一步日志里能直接看出来。
 # ============================================================
 
 name: CI
@@ -22,9 +24,11 @@ env:
   THIRD_PARTY_DIR: ${{ github.workspace }}/third_party
   OPENSSL_ROOT_DIR: ${{ github.workspace }}/third_party/openssl-win64-v3.5.8
 
-  # TODO 地址文件里只给了 https://github.com/openssl/openssl.git，没给版本。
-  #      这个 tag 是按 CMake 里的 openssl-win64-v3.5.8 推的，不对就改这里。
-  OPENSSL_TAG: openssl-3.5.8
+  # 改动任何一个依赖的版本都要同步改这个 key，否则缓存会拿到旧的一批
+  DEPS_CACHE_KEY: ${{ runner.os }}-thirdparty-gtest1.18-json3.12-httplib0.61-ort1.19-openssl3.5.8
+
+  # sccache 的落盘目录，放 runner 临时目录里，不污染 workspace
+  SCCACHE_DIR: ${{ runner.temp }}/sccache
 
 jobs:
   # ========== 1. 代码质量 ==========
@@ -42,20 +46,22 @@ jobs:
       - name: Install tools
         run: choco install llvm cppcheck ninja -y --no-progress
 
-      - name: Cache third_party
+      - name: Restore third_party
         uses: actions/cache@v4
         with:
           path: ${{ env.THIRD_PARTY_DIR }}
-          key: ${{ runner.os }}-thirdparty-gtest1.18-json3.12-httplib0.61-ort1.19-${{ env.OPENSSL_TAG }}
+          key: ${{ env.DEPS_CACHE_KEY }}
 
-      - name: Fetch third-party deps
+      # ---------- 依赖准备：拆成 4 步，方便定位卡在哪 ----------
+      - name: Fetch headers (nlohmann/json + stb)
         shell: pwsh
+        timeout-minutes: 5
         run: |
           $ErrorActionPreference = "Stop"
+          $ProgressPreference = "SilentlyContinue"
           $tp = $env:THIRD_PARTY_DIR
           New-Item -ItemType Directory -Force -Path $tp | Out-Null
 
-          # ---------- nlohmann/json：两个单头文件 ----------
           New-Item -ItemType Directory -Force -Path "$tp/nlohmann_json" | Out-Null
           if (-not (Test-Path "$tp/nlohmann_json/json.hpp")) {
               Invoke-WebRequest -UseBasicParsing `
@@ -68,7 +74,20 @@ jobs:
                   -OutFile "$tp/nlohmann_json/json_fwd.hpp"
           }
 
-          # ---------- 解压型依赖 ----------
+          if (-not (Test-Path "$tp/stb/stb_image.h")) {
+              git clone --depth 1 https://github.com/nothings/stb.git "$tp/stb"
+              if ($LASTEXITCODE -ne 0) { throw "clone stb 失败" }
+          }
+          Write-Host "headers 就绪"
+
+      - name: Fetch archives (googletest + httplib + onnxruntime)
+        shell: pwsh
+        timeout-minutes: 15
+        run: |
+          $ErrorActionPreference = "Stop"
+          $ProgressPreference = "SilentlyContinue"
+          $tp = $env:THIRD_PARTY_DIR
+
           # archive 顶层目录叫什么都不管，取出来改成 CMake 期望的名字
           function Get-Dep {
               param([string]$Url, [string]$Name)
@@ -93,46 +112,32 @@ jobs:
                   "cpp-httplib-0.61.0"
           Get-Dep "https://github.com/microsoft/onnxruntime/releases/download/v1.19.0/onnxruntime-win-x64-1.19.0.zip" `
                   "onnxruntime-win-x64-1.19.0"
+          Write-Host "archives 就绪"
 
-          # ---------- stb：仓库根目录就是头文件 ----------
-          if (-not (Test-Path "$tp/stb/stb_image.h")) {
-              git clone --depth 1 https://github.com/nothings/stb.git "$tp/stb"
-          }
-
-          # ---------- OpenSSL：源码编译 ----------
-          # CMake 里 OPENSSL_ROOT 写死成 openssl-win64-v3.5.8，prefix 必须是这个路径
+      - name: Fetch OpenSSL (prebuilt)
+        shell: pwsh
+        timeout-minutes: 10
+        run: |
+          $ErrorActionPreference = "Stop"
+          $ProgressPreference = "SilentlyContinue"
           $ssl = $env:OPENSSL_ROOT_DIR
-          if (-not (Test-Path "$ssl/lib/VC/x64/MD/libssl.lib")) {
-              $src = Join-Path $env:RUNNER_TEMP "openssl-src"
-              Remove-Item $src -Recurse -Force -ErrorAction SilentlyContinue
-              git clone --depth 1 --branch $env:OPENSSL_TAG `
-                  https://github.com/openssl/openssl.git $src
-              if ($LASTEXITCODE -ne 0) { throw "clone OpenSSL 失败，检查 OPENSSL_TAG" }
 
-              Push-Location $src
-              perl Configure VC-WIN64A no-tests no-apps `
-                  --prefix="$ssl" --openssldir="$ssl/ssl"
-              if ($LASTEXITCODE -ne 0) { Pop-Location; throw "OpenSSL Configure 失败" }
-
-              nmake
-              if ($LASTEXITCODE -ne 0) { Pop-Location; throw "OpenSSL nmake 失败" }
-
-              nmake install
-              if ($LASTEXITCODE -ne 0) { Pop-Location; throw "OpenSSL nmake install 失败" }
-              Pop-Location
-
-              # nmake install 出来的是 lib/libssl.lib，CMake 要的是 lib/VC/x64/MD/
-              # （那是预编译包的排法），这里手动摆过去
-              New-Item -ItemType Directory -Force -Path "$ssl/lib/VC/x64/MD" | Out-Null
-              Copy-Item "$ssl/lib/libssl.lib"    "$ssl/lib/VC/x64/MD/" -Force
-              Copy-Item "$ssl/lib/libcrypto.lib" "$ssl/lib/VC/x64/MD/" -Force
-
-              # TODO 产物 DLL 名：这里假设是 libssl-3-x64.dll / libcrypto-3-x64.dll。
-              #      如果你本地编出来的不是这个名字，改 CMake 里那两行，或者在这里重命名。
+          # 仓库里就是编好的成品，直接放到 CMake 期望的目录名下
+          if (Test-Path "$ssl/lib/VC/x64/MD/libssl.lib") {
+              Write-Host "OpenSSL 已存在，跳过"
+              return
           }
+          git clone --depth 1 https://github.com/LimiNode/openssl-win64-v3.5.8.git $ssl
+          if ($LASTEXITCODE -ne 0) { throw "clone OpenSSL 失败" }
+          Write-Host "OpenSSL 就绪: $ssl"
 
-          # ---------- 自检：和 cmake/ThirdParty.cmake 的检查一一对应 ----------
-          # 提前挂掉，省得等到 configure 才报
+      - name: Verify deps
+        shell: pwsh
+        timeout-minutes: 2
+        run: |
+          $ErrorActionPreference = "Stop"
+          $tp = $env:THIRD_PARTY_DIR
+          # 和 cmake/ThirdParty.cmake 里的检查一一对应，提前挂掉省得等 configure 才报
           $need = @(
               "$tp/stb/stb_image.h"
               "$tp/stb/stb_image_write.h"
@@ -156,6 +161,7 @@ jobs:
 
       # 只为生成 compile_commands.json 给 clang-tidy / cppcheck 用，不编译
       - name: Configure
+        timeout-minutes: 10
         run: >
           cmake -B build/lint -G Ninja
           -DCMAKE_BUILD_TYPE=Debug
@@ -165,24 +171,45 @@ jobs:
           -DBUILD_EXAMPLES=OFF
 
       - name: clang-format check
+        timeout-minutes: 5
         shell: bash
         run: |
           find src include tests examples \( -name '*.cpp' -o -name '*.hpp' \) -print0 \
             | xargs -0 "/c/Program Files/LLVM/bin/clang-format.exe" --dry-run --Werror
 
       - name: clang-tidy
+        timeout-minutes: 20
         shell: bash
         run: |
           find src \( -name '*.cpp' \) -print0 \
             | xargs -0 "/c/Program Files/LLVM/bin/clang-tidy.exe" -p build/lint
 
       - name: cppcheck
-        run: >
-          cppcheck --project=build/lint/compile_commands.json
-          --enable=warning,performance,portability
-          --suppress=missingIncludeSystem
-          --suppress=unusedFunction
-          -i build -i third_party
+        timeout-minutes: 10
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+
+          # choco 装的 cppcheck 2.14.0 是 winlibs 构建，编译时把 FILESDIR 写死成打包机的
+          # R:/winlibs64ucrt_stage/inst_cppcheck-2.14.0/share/Cppcheck，runner 上没这个路径，
+          # 于是找不到 std.cfg 直接退出。这里在包目录里把 cfg 找出来，用 --data-dir 显式指过去。
+          $stdCfg = Get-ChildItem "$env:ProgramData/chocolatey/lib/cppcheck" `
+              -Recurse -Filter "std.cfg" -ErrorAction SilentlyContinue |
+              Select-Object -First 1
+          if (-not $stdCfg) {
+              throw "choco 的 cppcheck 包里找不到 std.cfg，这个包可能没带 cfg 目录"
+          }
+          Write-Host "cfg 目录: $($stdCfg.DirectoryName)"
+
+          cppcheck --data-dir="$($stdCfg.DirectoryName)" `
+              --project=build/lint/compile_commands.json `
+              --enable=warning,performance,portability `
+              --suppress=missingIncludeSystem `
+              --suppress=unusedFunction `
+              -i build -i third_party
+
+          # cppcheck 用非 0 退出码表示发现了问题，要把它传出去
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
   # ========== 2. 构建 + 测试 ==========
   build-and-test:
@@ -196,7 +223,20 @@ jobs:
             extra_args: ""
           - name: asan
             build_dir: build/asan
-            extra_args: "-DENABLE_ASAN=ON"
+            # 故意不用 -DENABLE_ASAN=ON。cmake/Sanitizers.cmake 里用的是目录级的
+            # add_compile_options，只对之后创建的目标生效：test_core 在 tests/ 子目录里
+            # 后建，拿到了 /fsanitize=address；spriteAgent_core 和 gtest 先建，没拿到。
+            # 结果 obj 里的 annotate_* ABI 标记不一致，链接报一堆 LNK2038 → LNK1319。
+            #
+            # 改用全局 CMAKE_CXX_FLAGS，所有目标（含 gtest）统一带上，标记就对齐了。
+            #
+            # 链接侧同理：Sanitizers.cmake 里的 add_link_options(/fsanitize=address) 是
+            # 传给 link.exe 的，它不认这个选项（LNK4044 直接忽略）。ASan 运行时本来就靠
+            # obj 的 .drectve 自动链接，不用显式加。这里只处理增量链接冲突（LNK4300）：
+            # CMake 的 Debug 默认给 /INCREMENTAL，和 ASan 不兼容，改成 /INCREMENTAL:NO。
+            extra_args: >-
+              -DCMAKE_CXX_FLAGS=/fsanitize=address
+              -DCMAKE_EXE_LINKER_FLAGS_DEBUG="/debug /INCREMENTAL:NO"
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -207,17 +247,33 @@ jobs:
       - name: Install Ninja
         run: choco install ninja -y --no-progress
 
-      - name: Cache third_party
+      # sccache 缓存编译产物：源码没动的文件直接复用 .obj，Build 那步能快很多
+      - name: Install sccache
+        run: choco install sccache -y --no-progress
+
+      - name: Restore third_party
         uses: actions/cache@v4
         with:
           path: ${{ env.THIRD_PARTY_DIR }}
-          key: ${{ runner.os }}-thirdparty-gtest1.18-json3.12-httplib0.61-ort1.19-${{ env.OPENSSL_TAG }}
+          key: ${{ env.DEPS_CACHE_KEY }}
 
-      # 和 lint 里那段完全一致：缓存命中时全部跳过，OpenSSL 也不会重编
-      - name: Fetch third-party deps
+      # debug 和 asan 的编译选项不同（多了 /fsanitize=address），缓存分开存。
+      # key 带 github.sha，每次提交新建一份；restore-keys 前缀匹配拿最近的那份。
+      - name: Restore sccache
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.SCCACHE_DIR }}
+          key: ${{ runner.os }}-sccache-${{ matrix.name }}-${{ github.sha }}
+          restore-keys: |
+            ${{ runner.os }}-sccache-${{ matrix.name }}-
+
+      # 和 lint 里那 4 步完全一致：缓存命中时全部跳过
+      - name: Fetch headers (nlohmann/json + stb)
         shell: pwsh
+        timeout-minutes: 5
         run: |
           $ErrorActionPreference = "Stop"
+          $ProgressPreference = "SilentlyContinue"
           $tp = $env:THIRD_PARTY_DIR
           New-Item -ItemType Directory -Force -Path $tp | Out-Null
 
@@ -232,6 +288,20 @@ jobs:
                   "https://github.com/nlohmann/json/releases/download/v3.12.0/json_fwd.hpp" `
                   -OutFile "$tp/nlohmann_json/json_fwd.hpp"
           }
+
+          if (-not (Test-Path "$tp/stb/stb_image.h")) {
+              git clone --depth 1 https://github.com/nothings/stb.git "$tp/stb"
+              if ($LASTEXITCODE -ne 0) { throw "clone stb 失败" }
+          }
+          Write-Host "headers 就绪"
+
+      - name: Fetch archives (googletest + httplib + onnxruntime)
+        shell: pwsh
+        timeout-minutes: 15
+        run: |
+          $ErrorActionPreference = "Stop"
+          $ProgressPreference = "SilentlyContinue"
+          $tp = $env:THIRD_PARTY_DIR
 
           function Get-Dep {
               param([string]$Url, [string]$Name)
@@ -256,36 +326,30 @@ jobs:
                   "cpp-httplib-0.61.0"
           Get-Dep "https://github.com/microsoft/onnxruntime/releases/download/v1.19.0/onnxruntime-win-x64-1.19.0.zip" `
                   "onnxruntime-win-x64-1.19.0"
+          Write-Host "archives 就绪"
 
-          if (-not (Test-Path "$tp/stb/stb_image.h")) {
-              git clone --depth 1 https://github.com/nothings/stb.git "$tp/stb"
-          }
-
+      - name: Fetch OpenSSL (prebuilt)
+        shell: pwsh
+        timeout-minutes: 10
+        run: |
+          $ErrorActionPreference = "Stop"
+          $ProgressPreference = "SilentlyContinue"
           $ssl = $env:OPENSSL_ROOT_DIR
-          if (-not (Test-Path "$ssl/lib/VC/x64/MD/libssl.lib")) {
-              $src = Join-Path $env:RUNNER_TEMP "openssl-src"
-              Remove-Item $src -Recurse -Force -ErrorAction SilentlyContinue
-              git clone --depth 1 --branch $env:OPENSSL_TAG `
-                  https://github.com/openssl/openssl.git $src
-              if ($LASTEXITCODE -ne 0) { throw "clone OpenSSL 失败，检查 OPENSSL_TAG" }
 
-              Push-Location $src
-              perl Configure VC-WIN64A no-tests no-apps `
-                  --prefix="$ssl" --openssldir="$ssl/ssl"
-              if ($LASTEXITCODE -ne 0) { Pop-Location; throw "OpenSSL Configure 失败" }
-
-              nmake
-              if ($LASTEXITCODE -ne 0) { Pop-Location; throw "OpenSSL nmake 失败" }
-
-              nmake install
-              if ($LASTEXITCODE -ne 0) { Pop-Location; throw "OpenSSL nmake install 失败" }
-              Pop-Location
-
-              New-Item -ItemType Directory -Force -Path "$ssl/lib/VC/x64/MD" | Out-Null
-              Copy-Item "$ssl/lib/libssl.lib"    "$ssl/lib/VC/x64/MD/" -Force
-              Copy-Item "$ssl/lib/libcrypto.lib" "$ssl/lib/VC/x64/MD/" -Force
+          if (Test-Path "$ssl/lib/VC/x64/MD/libssl.lib") {
+              Write-Host "OpenSSL 已存在，跳过"
+              return
           }
+          git clone --depth 1 https://github.com/LimiNode/openssl-win64-v3.5.8.git $ssl
+          if ($LASTEXITCODE -ne 0) { throw "clone OpenSSL 失败" }
+          Write-Host "OpenSSL 就绪: $ssl"
 
+      - name: Verify deps
+        shell: pwsh
+        timeout-minutes: 2
+        run: |
+          $ErrorActionPreference = "Stop"
+          $tp = $env:THIRD_PARTY_DIR
           $need = @(
               "$tp/stb/stb_image.h"
               "$tp/stb/stb_image_write.h"
@@ -311,9 +375,11 @@ jobs:
       # （VS 18 / MSVC 14.51.36231），runner 上没有那个路径。
       # 这里让 CMake 自己找编译器，msvc-dev-cmd 已经把环境准备好了。
       - name: Configure
+        timeout-minutes: 10
         run: >
           cmake -B ${{ matrix.build_dir }} -G Ninja
           -DCMAKE_BUILD_TYPE=Debug
+          -DCMAKE_CXX_COMPILER_LAUNCHER=sccache
           -DTHIRD_PARTY_DIR="$env:THIRD_PARTY_DIR"
           -DGOOGLETEST_DIR="$env:THIRD_PARTY_DIR/googletest-1.18.0"
           -DBUILD_TESTS=ON
@@ -321,7 +387,14 @@ jobs:
           ${{ matrix.extra_args }}
 
       - name: Build
+        timeout-minutes: 30
         run: cmake --build ${{ matrix.build_dir }}
 
+      # 缓存命中率能看出 sccache 有没有真起作用，0% 说明 key 或 launcher 没生效
+      - name: sccache stats
+        if: always()
+        run: sccache --show-stats
+
       - name: Test
+        timeout-minutes: 15
         run: ctest --test-dir ${{ matrix.build_dir }} --output-on-failure
