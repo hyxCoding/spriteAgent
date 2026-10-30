@@ -25,10 +25,13 @@ env:
   OPENSSL_ROOT_DIR: ${{ github.workspace }}/third_party/openssl-win64-v3.5.8
 
   # 改动任何一个依赖的版本都要同步改这个 key，否则缓存会拿到旧的一批
-  DEPS_CACHE_KEY: ${{ runner.os }}-thirdparty-gtest1.18-json3.12-httplib0.61-ort1.19-openssl3.5.8
+  # 这里写死 windows 而不是 runner.os：workflow 级 env 里 runner 上下文还没分配，
+  # 用了会直接报 "Unrecognized named-value: 'runner'"。反正所有 job 都是 windows-latest。
+  DEPS_CACHE_KEY: windows-thirdparty-gtest1.18-json3.12-httplib0.61-ort1.19-openssl3.5.8
 
-  # sccache 的落盘目录，放 runner 临时目录里，不污染 workspace
-  SCCACHE_DIR: ${{ runner.temp }}/sccache
+  # sccache 的落盘目录。同样不能用 runner.temp（workflow 级 env 拿不到），
+  # 改用 workspace 下的隐藏目录，checkout 不会动它
+  SCCACHE_DIR: ${{ github.workspace }}/.sccache
 
 jobs:
   # ========== 1. 代码质量 ==========
