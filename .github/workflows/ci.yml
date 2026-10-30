@@ -29,10 +29,6 @@ env:
   # 用了会直接报 "Unrecognized named-value: 'runner'"。反正所有 job 都是 windows-latest。
   DEPS_CACHE_KEY: windows-thirdparty-gtest1.18-json3.12-httplib0.61-ort1.19-openssl3.5.8
 
-  # sccache 的落盘目录。同样不能用 runner.temp（workflow 级 env 拿不到），
-  # 改用 workspace 下的隐藏目录，checkout 不会动它
-  SCCACHE_DIR: ${{ github.workspace }}/.sccache
-
 jobs:
   # ========== 1. 代码质量 ==========
   # 跑在 Windows 上而不是 ubuntu：依赖里有 onnxruntime-win-x64 和 MSVC 版 OpenSSL，
@@ -250,25 +246,11 @@ jobs:
       - name: Install Ninja
         run: choco install ninja -y --no-progress
 
-      # sccache 缓存编译产物：源码没动的文件直接复用 .obj，Build 那步能快很多
-      - name: Install sccache
-        run: choco install sccache -y --no-progress
-
       - name: Restore third_party
         uses: actions/cache@v4
         with:
           path: ${{ env.THIRD_PARTY_DIR }}
           key: ${{ env.DEPS_CACHE_KEY }}
-
-      # debug 和 asan 的编译选项不同（多了 /fsanitize=address），缓存分开存。
-      # key 带 github.sha，每次提交新建一份；restore-keys 前缀匹配拿最近的那份。
-      - name: Restore sccache
-        uses: actions/cache@v4
-        with:
-          path: ${{ env.SCCACHE_DIR }}
-          key: ${{ runner.os }}-sccache-${{ matrix.name }}-${{ github.sha }}
-          restore-keys: |
-            ${{ runner.os }}-sccache-${{ matrix.name }}-
 
       # 和 lint 里那 4 步完全一致：缓存命中时全部跳过
       - name: Fetch headers (nlohmann/json + stb)
@@ -382,7 +364,6 @@ jobs:
         run: >
           cmake -B ${{ matrix.build_dir }} -G Ninja
           -DCMAKE_BUILD_TYPE=Debug
-          -DCMAKE_CXX_COMPILER_LAUNCHER=sccache
           -DTHIRD_PARTY_DIR="$env:THIRD_PARTY_DIR"
           -DGOOGLETEST_DIR="$env:THIRD_PARTY_DIR/googletest-1.18.0"
           -DBUILD_TESTS=ON
@@ -392,11 +373,6 @@ jobs:
       - name: Build
         timeout-minutes: 30
         run: cmake --build ${{ matrix.build_dir }}
-
-      # 缓存命中率能看出 sccache 有没有真起作用，0% 说明 key 或 launcher 没生效
-      - name: sccache stats
-        if: always()
-        run: sccache --show-stats
 
       - name: Test
         timeout-minutes: 15
