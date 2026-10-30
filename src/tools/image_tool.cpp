@@ -1,10 +1,12 @@
 #include "tools/image_tool.hpp"
 #include "tools/io_tools.hpp"
 #include "image/image.hpp"
+#include "image/image_stitcher.hpp"
 #include "encoding.hpp"
 #include "llm_client.hpp"
 #include <json.hpp>
 
+#include <algorithm>
 #include <cctype>
 #include <climits>
 #include <cmath>
@@ -13,12 +15,17 @@
 #include <filesystem>
 #include <string>
 #include <system_error>
+#include <utility>
+#include <vector>
 
 using json = nlohmann::json;
 
 namespace {
 
 namespace fs = std::filesystem;
+
+// 和 Image::MAX_IMAGE_DIMENSION 保持一致。那个常量是 private,这里没法直接引用
+constexpr long long kMaxDim = 8192;
 
 std::string err(const std::string& msg) { return "错误:" + msg; }
 
@@ -96,6 +103,98 @@ bool parse_target(const json& j, Target& t, std::string& e) {
     t.out = t.in;
     std::string given;
     if (want_string(j, "out_path", given) && !given.empty()) t.out = given;
+    return true;
+}
+
+// 拼接用的一帧:要么直接是一张图,要么是"从某张图里裁出这块矩形"
+struct FrameSpec {
+    std::string path;
+    bool has_rect = false;
+    int x = 0;
+    int y = 0;
+    int w = 0;
+    int h = 0;
+};
+
+bool parse_frames(const json& j, std::vector<FrameSpec>& out, std::string& e) {
+    auto it = j.find("frames");
+    if (it == j.end() || !it->is_array()) {
+        e = err("缺少数组参数 frames");
+        return false;
+    }
+    if (it->empty()) {
+        e = err("frames 不能为空");
+        return false;
+    }
+    if (it->size() > 4096) {
+        e = err("frames 数量过多(上限 4096)");
+        return false;
+    }
+
+    for (std::size_t i = 0; i < it->size(); ++i) {
+        const auto& item = (*it)[i];
+        const std::string at = "frames[" + std::to_string(i) + "]";
+
+        FrameSpec f;
+        if (item.is_string()) {
+            f.path = item.get<std::string>();
+        } else if (item.is_object()) {
+            if (!want_string(item, "path", f.path)) {
+                e = err(at + " 缺少字符串字段 path");
+                return false;
+            }
+
+            // 四个坐标只要出现一个,就必须四个齐全
+            if (item.contains("x") || item.contains("y") || item.contains("w") || item.contains("h")) {
+                if (!want_int(item, "x", f.x) || !want_int(item, "y", f.y) ||
+                    !want_int(item, "w", f.w) || !want_int(item, "h", f.h)) {
+                    e = err(at + " 的裁剪矩形需要 x / y / w / h 四个整数同时给出");
+                    return false;
+                }
+                if (f.x < 0 || f.y < 0 || f.w <= 0 || f.h <= 0) {
+                    e = err(at + " 的 x / y 不能为负,w / h 必须大于 0");
+                    return false;
+                }
+                f.has_rect = true;
+            }
+        } else {
+            e = err(at + " 必须是图片路径字符串,或 {path,x,y,w,h} 对象");
+            return false;
+        }
+
+        if (f.path.empty()) {
+            e = err(at + " 的 path 为空");
+            return false;
+        }
+        out.push_back(std::move(f));
+    }
+    return true;
+}
+
+// 可选的整数字段:没给就保持 out 原值不动
+bool opt_int(const json& j, const char* key, int& out, std::string& e) {
+    if (!j.contains(key)) return true;
+    if (!want_int(j, key, out)) {
+        e = err(std::string("参数 ") + key + " 必须是整数");
+        return false;
+    }
+    return true;
+}
+
+// 可选的 0-1 之间的小数字段(含 0 和 1):没给就保持 out 原值不动
+bool opt_ratio(const json& j, const char* key, float& out, std::string& e) {
+    if (!j.contains(key)) return true;
+
+    double v = 0.0;
+    if (!want_float(j, key, v)) {
+        e = err(std::string("参数 ") + key + " 必须是数字");
+        return false;
+    }
+    if (v < 0.0 || v > 1.0) {
+        e = err(std::string("参数 ") + key + " 必须在 0 到 1 之间");
+        return false;
+    }
+    out = static_cast<float>(v);
     return true;
 }
 
@@ -177,14 +276,29 @@ bool load_image(const std::string& path, Image& img, std::string& e) {
     return true;
 }
 
-// 写盘三步:先写临时文件 -> 删旧图 -> 临时文件改名成目标。
-// 任何一步失败,旧图都还在(最多残留一个 .tmp),不会出现"原图被截断成 0 字节"的状态
-bool commit(const Image& img, const std::string& out, std::string& e) {
-    if (img.empty()) {
-        e = err("没有可写出的图像");
+// 建好目标文件的父目录。失败时 e 已填好
+bool prepare_out(const std::string& out, std::string& e) {
+    const fs::path dst = encoding::to_path(out);
+    if (dst.empty()) {
+        e = err("输出路径不是合法的 UTF-8: " + out);
         return false;
     }
 
+    const fs::path parent = dst.parent_path();
+    if (parent.empty()) return true;
+
+    std::error_code ec;
+    fs::create_directories(parent, ec);
+    if (ec) {
+        e = err("无法创建目录 " + encoding::path_to_utf8(parent) + ": " + ec.message());
+        return false;
+    }
+    return true;
+}
+
+// 用临时文件替换目标:删旧图 -> 改名。
+// 删不掉时旧图还在(只残留一个 tmp);改名失败时新内容留在 tmp 里,不会丢
+bool promote(const std::string& tmp, const std::string& out, std::string& e) {
     const fs::path dst = encoding::to_path(out);
     if (dst.empty()) {
         e = err("输出路径不是合法的 UTF-8: " + out);
@@ -192,14 +306,32 @@ bool commit(const Image& img, const std::string& out, std::string& e) {
     }
 
     std::error_code ec;
-    const fs::path parent = dst.parent_path();
-    if (!parent.empty()) {
-        fs::create_directories(parent, ec);
+    if (fs::exists(dst, ec)) {
+        fs::remove(dst, ec);
         if (ec) {
-            e = err("无法创建目录 " + encoding::path_to_utf8(parent) + ": " + ec.message());
+            std::error_code ignored;
+            fs::remove(encoding::to_path(tmp), ignored);
+            e = err("无法删除原文件 " + out + ": " + ec.message() + "(可能被其它程序占用)");
             return false;
         }
     }
+
+    fs::rename(encoding::to_path(tmp), dst, ec);
+    if (ec) {
+        e = err("改名失败,新内容留在 " + tmp + ": " + ec.message());
+        return false;
+    }
+    return true;
+}
+
+// 写盘三步:先写临时文件 -> 删旧图 -> 临时文件改名成目标。
+// 任何一步失败,旧图都还在(最多残留一个 .tmp),不会出现"原图被截断成 0 字节"的状态
+bool commit(const Image& img, const std::string& out, std::string& e) {
+    if (img.empty()) {
+        e = err("没有可写出的图像");
+        return false;
+    }
+    if (!prepare_out(out, e)) return false;
 
     const std::string tmp = tmp_path_of(out);
 
@@ -211,24 +343,8 @@ bool commit(const Image& img, const std::string& out, std::string& e) {
         return false;
     }
 
-    // 2) 删旧图。本来就不存在不算错(第一次生成新文件就是这个情况)
-    if (fs::exists(dst, ec)) {
-        fs::remove(dst, ec);
-        if (ec) {
-            std::error_code ignored;
-            fs::remove(encoding::to_path(tmp), ignored);
-            e = err("无法删除原文件 " + out + ": " + ec.message() + "(可能被其它程序占用)");
-            return false;
-        }
-    }
-
-    // 3) 改名成目标
-    fs::rename(encoding::to_path(tmp), dst, ec);
-    if (ec) {
-        e = err("改名失败,新内容留在 " + tmp + ": " + ec.message());
-        return false;
-    }
-    return true;
+    // 2) 删旧图 + 3) 改名
+    return promote(tmp, out, e);
 }
 
 } // namespace
@@ -534,3 +650,158 @@ std::string ImageTool::image_remove_bg(const std::string& argument) {
     return "已去背景 " + t.in + " -> " + t.out + " (" + size_of(out) +
            ", 4 通道,背景已透明)\n建议再调 recognize_image 确认抠图效果" + lossy_note(t.out);
 }
+
+std::string ImageTool::image_stitch(const std::string& argument) {
+    json j;
+    std::string e;
+    if (!parse_object(argument, j, e)) return e;
+
+    // out_path 必填:拼出来是一张新图,没有"覆盖原图"这个默认值可言
+    std::string out_path;
+    if (!want_string(j, "out_path", out_path) || out_path.empty()) {
+        return err("缺少非空的字符串参数 out_path(图集是新文件,不会自动覆盖某张输入图)");
+    }
+
+    std::vector<FrameSpec> specs;
+    if (!parse_frames(j, specs, e)) return e;
+
+    // ---- 逐帧读入,带矩形的先裁 ----
+    std::vector<Image> frames;
+    frames.reserve(specs.size());
+    for (std::size_t i = 0; i < specs.size(); ++i) {
+        const FrameSpec& s = specs[i];
+        const std::string at = "frames[" + std::to_string(i) + "]";
+
+        Image img;
+        if (!img.load(s.path)) return err(at + " 无法读取: " + s.path);
+
+        if (s.has_rect) {
+            if (s.x > img.width() || s.y > img.height() ||
+                s.w > img.width() - s.x || s.h > img.height() - s.y) {
+                return err(at + " 的矩形超出图片范围(图片 " + size_of(img) + ",请求 x=" +
+                           std::to_string(s.x) + " y=" + std::to_string(s.y) + " w=" +
+                           std::to_string(s.w) + " h=" + std::to_string(s.h) + ")");
+            }
+            Image cropped = img.crop_new(s.x, s.y, s.w, s.h);
+            if (cropped.empty()) return err(at + " 裁剪失败");
+            img = std::move(cropped);
+        }
+        frames.push_back(std::move(img));
+    }
+
+    const int n = static_cast<int>(frames.size());
+
+    // ---- 通道数:没指定时,任一帧带 alpha 就用 4 ----
+    int channels = 3;
+    for (const auto& f : frames) {
+        if (f.hasAlpha()) {
+            channels = 4;
+            break;
+        }
+    }
+    if (j.contains("channels")) {
+        if (!want_int(j, "channels", channels)) return err("参数 channels 必须是整数");
+        if (channels != 3 && channels != 4) return err("参数 channels 只能是 3 或 4");
+    }
+
+    // ---- 单帧格子尺寸:没指定就取所有帧里最大的 ----
+    int frame_w = 0;
+    int frame_h = 0;
+    if (!opt_int(j, "frame_width", frame_w, e)) return e;
+    if (!opt_int(j, "frame_height", frame_h, e)) return e;
+    if (frame_w <= 0 || frame_h <= 0) {
+        int max_w = 1;
+        int max_h = 1;
+        for (const auto& f : frames) {
+            max_w = std::max(max_w, f.width());
+            max_h = std::max(max_h, f.height());
+        }
+        if (frame_w <= 0) frame_w = max_w;
+        if (frame_h <= 0) frame_h = max_h;
+    }
+    if (frame_w > kMaxDim || frame_h > kMaxDim) {
+        return err("单帧格子尺寸超过上限 " + std::to_string(kMaxDim) + "(请求 " +
+                   std::to_string(frame_w) + "x" + std::to_string(frame_h) + ")");
+    }
+
+    // ---- 网格:行列只给一个就推另一个,都不给就取接近正方形的排布 ----
+    int rows = 0;
+    int cols = 0;
+    if (!opt_int(j, "rows", rows, e)) return e;
+    if (!opt_int(j, "cols", cols, e)) return e;
+    if (rows < 0 || cols < 0) return err("参数 rows / cols 不能为负");
+
+    if (rows == 0 && cols == 0) {
+        cols = static_cast<int>(std::ceil(std::sqrt(static_cast<double>(n))));
+        rows = (n + cols - 1) / cols;
+    } else if (rows == 0) {
+        rows = (n + cols - 1) / cols;
+    } else if (cols == 0) {
+        cols = (n + rows - 1) / rows;
+    }
+    if (rows <= 0 || cols <= 0) return err("无法确定网格行列数");
+    if (rows > 4096 || cols > 4096) return err("参数 rows / cols 超过上限 4096");
+    if (rows * cols < n) {
+        return err("网格放不下:rows*cols=" + std::to_string(rows * cols) + " 小于帧数 " +
+                   std::to_string(n) + ",请调大 rows 或 cols");
+    }
+
+    const long long merged_w = static_cast<long long>(cols) * frame_w;
+    const long long merged_h = static_cast<long long>(rows) * frame_h;
+    if (merged_w > kMaxDim || merged_h > kMaxDim) {
+        return err("拼出来的图集是 " + std::to_string(merged_w) + "x" + std::to_string(merged_h) +
+                   ",超过单图上限 " + std::to_string(kMaxDim) + ";请缩小单帧格子或减少行列");
+    }
+
+    // ---- 其余可调参数 ----
+    float fill = 0.8f;
+    float pivot_x = 0.5f;
+    float pivot_y = 1.0f;   // 脚底中心:角色动画的默认锚点
+    if (!opt_ratio(j, "fill_ratio", fill, e)) return e;
+    if (!opt_ratio(j, "pivot_x", pivot_x, e)) return e;
+    if (!opt_ratio(j, "pivot_y", pivot_y, e)) return e;
+
+    bool auto_trim = true;
+    if (j.contains("auto_trim")) {
+        auto it = j.find("auto_trim");
+        if (!it->is_boolean()) return err("参数 auto_trim 必须是 true 或 false");
+        auto_trim = it->get<bool>();
+    }
+
+    // ---- 拼 ----
+    ImageStitcher st(rows, cols, frame_w, frame_h, channels);
+    if (!st.setFillRatio(fill)) return err("参数 fill_ratio 非法");
+    if (!st.setPivot(pivot_x, pivot_y)) return err("参数 pivot_x / pivot_y 必须在 0 到 1 之间");
+    st.setAutoTrim(auto_trim);
+
+    for (int i = 0; i < n; ++i) {
+        if (!st.addImage(frames[static_cast<std::size_t>(i)])) {
+            return err("frames[" + std::to_string(i) + "] 加入图集失败(通道数不匹配)");
+        }
+    }
+
+    if (!prepare_out(out_path, e)) return e;
+
+    const std::string tmp = tmp_path_of(out_path);
+    if (!st.stitch(tmp)) {
+        std::error_code ignored;
+        fs::remove(encoding::to_path(tmp), ignored);
+        return err("拼接失败(合并尺寸超限或写入临时文件失败)");
+    }
+    if (!promote(tmp, out_path, e)) return e;
+
+    std::string msg = "已拼接 " + std::to_string(n) + " 帧 -> " + out_path;
+    msg += "\n网格: " + std::to_string(rows) + " 行 x " + std::to_string(cols) + " 列,单帧 " +
+           std::to_string(frame_w) + "x" + std::to_string(frame_h) + ",输出 " +
+           std::to_string(merged_w) + "x" + std::to_string(merged_h) + ", " +
+           std::to_string(channels) + " 通道";
+    msg += "\n对齐: pivot " + num(pivot_x) + ", " + num(pivot_y) + ",fill_ratio " + num(fill) +
+           (auto_trim ? ",自动裁边开" : ",自动裁边关");
+
+    const int empty_cells = rows * cols - n;
+    if (empty_cells > 0) {
+        msg += "\n提示:末尾有 " + std::to_string(empty_cells) + " 个空格子(已填背景色)";
+    }
+    return msg + lossy_note(out_path);
+}
+

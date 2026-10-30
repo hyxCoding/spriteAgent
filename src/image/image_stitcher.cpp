@@ -63,7 +63,7 @@ bool ImageStitcher::addImage(const std::string& path) {
 }
 
 bool ImageStitcher::setFillRatio(float ratio) {
-    if (!std::isfinite(ratio) || ratio <= 0.0f || ratio > 1.0f) {
+    if (!std::isfinite(ratio) || ratio < 0.0f || ratio > 1.0f) {
         return false;
     }
     m_fillRatio = ratio;

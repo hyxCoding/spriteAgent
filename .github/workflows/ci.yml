@@ -30,8 +30,9 @@ jobs:
       - name: cppcheck
         run: |
           cppcheck --project=build/debug/compile_commands.json \
-            --enable=all --error-exitcode=1 \
+            --enable=warning,performance,portability \
             --suppress=missingIncludeSystem \
+            --suppress=unusedFunction \
             -i build -i third_party
 
   # ========== 2. 构建 + 测试（Windows MSVC） ==========

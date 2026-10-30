@@ -43,4 +43,10 @@ std::string image_trim(const std::string& argument);
 // {"path","out_path"?} -> u2net 去背景,输出带透明背景的 4 通道图
 std::string image_remove_bg(const std::string& argument);
 
+// {"frames":[...],"out_path"} + 可选 rows/cols/frame_width/frame_height/
+// channels/fill_ratio/pivot_x/pivot_y/auto_trim -> 按网格拼成一张图集。
+// frames 的每一项是图片路径,或 {path,x,y,w,h} 表示先从该图裁出这块矩形。
+// 不做抠图:需要透明背景请先对每帧调 image_remove_bg
+std::string image_stitch(const std::string& argument);
+
 }

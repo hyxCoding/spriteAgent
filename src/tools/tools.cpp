@@ -123,6 +123,12 @@ Tools::Tools()
         ImageTool::image_remove_bg
     };
 
+    m_tools["image_stitch"] = Entry{
+        "把多张图片按网格拼成一张图集。所有帧共用同一个缩放系数,并按 pivot 锚点对齐,所以播动画时角色不会忽大忽小。out_path 必填。本工具不做抠图,需要透明背景请先对每帧调用 image_remove_bg",
+        R"({"type":"object","properties":{"frames":{"type":"array","description":"帧列表,按从左到右、从上到下依次摆放。每项是图片路径字符串;也可以是 {path,x,y,w,h} 对象,表示先从该图裁出这块矩形再拼","items":{}},"out_path":{"type":"string","description":"输出图集路径,必填"},"rows":{"type":"integer","description":"行数。省略则按帧数自动计算"},"cols":{"type":"integer","description":"列数。省略则按帧数自动计算"},"frame_width":{"type":"integer","description":"单帧格子宽度,省略则取所有帧里最大的宽度"},"frame_height":{"type":"integer","description":"单帧格子高度,省略则取所有帧里最大的高度"},"channels":{"type":"integer","description":"3 或 4。省略则任一帧带 alpha 就用 4"},"fill_ratio":{"type":"number","description":"每帧内容最多占格子的比例,0 到 1,默认 0.8"},"pivot_x":{"type":"number","description":"对齐锚点横向位置,0 到 1,默认 0.5 表示居中"},"pivot_y":{"type":"number","description":"对齐锚点纵向位置,0 到 1,默认 1.0 表示脚底;角色动画用 1.0,图标用 0.5"},"auto_trim":{"type":"boolean","description":"拼接前是否自动裁掉每帧四周空白,默认 true"}},"required":["frames","out_path"]})",
+        ImageTool::image_stitch
+    };
+
     m_tools["run_shell"] = Entry{
         "在本机执行一条命令,返回合并后的输出和退出码。Windows 走 cmd /c,Linux/macOS 走 /bin/sh -c",
         R"({"type":"object","properties":{"cmd":{"type":"string","description":"要执行的完整命令行"},"timeout_ms":{"type":"integer","description":"超时毫秒数,默认 30000,范围 1000-600000"}},"required":["cmd"]})",
