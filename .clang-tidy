@@ -49,7 +49,23 @@ Checks: >
 WarningsAsErrors: ''
 
 # ---------- 头文件过滤 ----------
-HeaderFilterRegex: '^(src|include|tests|examples)/(?!third_party).*'
+# 只对项目自己的头文件出诊断，third_party / build 下的一律不报。
+#
+# 这里踩过两个坑：
+#   1. 原来写的是 '^(src|include|...)/...'，要求路径以 src/ 开头。但 clang-tidy
+#      拿到的是绝对路径（Windows 上是 D:/.../src/...），^ 匹配不上，等于这条规则
+#      完全失效 —— 所有头文件诊断都被吞掉。
+#   2. 原来用了 (?!third_party) 负向前瞻。clang-tidy 的正则是 llvm::Regex，
+#      只有 POSIX ERE，不支持前瞻，这个表达式本身就是错的。
+#
+# 现在用 [/\\] 同时吃两种分隔符，.* 允许任意前缀，靠"目录段必须是这几个之一"
+# 来放行。
+HeaderFilterRegex: '.*[/\\](src|include|tests|examples)[/\\].*'
+
+# 再兜一层：third_party 下的 googletest 路径里带 include/，光靠上面那条白名单
+# 会被误放行。这里显式排掉 third_party 和 build。
+# （clang-tidy 19 起支持这个选项；更老的版本会忽略它，不影响 HeaderFilterRegex 生效）
+ExcludeHeaderFilterRegex: '.*[/\\](third_party|build)[/\\].*'
 
 # ---------- 格式化风格 ----------
 FormatStyle: file

@@ -180,8 +180,18 @@ jobs:
         timeout-minutes: 20
         shell: bash
         run: |
+          # 只分析 src/ 下的编译单元：third_party 和 build 下的源文件（gtest 那批）
+          # 不会进命令行。compile_commands.json 里虽然有 gtest 的条目，但 clang-tidy
+          # 只处理命令行显式列出的文件，不会自己去扫数据库。
+          #
+          # 慢的真正原因不是"扫了第三方库的源文件"，而是每个 TU 都会把 src 里 include 的
+          # stb / json / httplib / onnxruntime 头完整解析一遍 —— 这部分躲不掉，除非把那些
+          # include 路径改成 SYSTEM（要改 CMake）。头文件"报不报"由 .clang-tidy 的
+          # HeaderFilterRegex 控制，那边已经修好，不再从命令行覆盖。
+          #
+          # -n 1 -P 2：一个进程处理一个文件，两路并行。runner 是 2 核，正好吃满。
           find src \( -name '*.cpp' \) -print0 \
-            | xargs -0 "/c/Program Files/LLVM/bin/clang-tidy.exe" -p build/lint
+            | xargs -0 -n 1 -P 2 "/c/Program Files/LLVM/bin/clang-tidy.exe" -p build/lint
 
       - name: cppcheck
         timeout-minutes: 10
@@ -191,12 +201,21 @@ jobs:
 
           # choco 装的 cppcheck 2.14.0 是 winlibs 构建，编译时把 FILESDIR 写死成打包机的
           # R:/winlibs64ucrt_stage/inst_cppcheck-2.14.0/share/Cppcheck，runner 上没这个路径，
-          # 于是找不到 std.cfg 直接退出。这里在包目录里把 cfg 找出来，用 --data-dir 显式指过去。
-          $stdCfg = Get-ChildItem "$env:ProgramData/chocolatey/lib/cppcheck" `
-              -Recurse -Filter "std.cfg" -ErrorAction SilentlyContinue |
-              Select-Object -First 1
+          # 于是找不到 std.cfg 直接退出。这里把 cfg 找出来，用 --data-dir 显式指过去。
+          #
+          # 搜索范围是整个 choco 安装目录，不是 lib/cppcheck：choco 的 cppcheck 是 meta 包，
+          # 真正带文件的可能是 cppcheck.portable 之类的子包，写死包名会漏掉。
+          $chocoRoot = $env:ChocolateyInstall
+          if (-not $chocoRoot) { $chocoRoot = "C:\ProgramData\chocolatey" }
+          if (-not (Test-Path $chocoRoot)) { throw "找不到 choco 安装目录: $chocoRoot" }
+
+          $stdCfg = Get-ChildItem $chocoRoot -Recurse -Filter "std.cfg" `
+              -ErrorAction SilentlyContinue | Select-Object -First 1
           if (-not $stdCfg) {
-              throw "choco 的 cppcheck 包里找不到 std.cfg，这个包可能没带 cfg 目录"
+              Write-Host "=== $chocoRoot/lib 下已安装的包 ==="
+              Get-ChildItem (Join-Path $chocoRoot "lib") -Directory -ErrorAction SilentlyContinue |
+                  ForEach-Object { Write-Host "  $($_.Name)" }
+              throw "整个 choco 目录里都没有 std.cfg，这个 cppcheck 包没带 cfg"
           }
           Write-Host "cfg 目录: $($stdCfg.DirectoryName)"
 
