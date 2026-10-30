@@ -4,6 +4,13 @@
 #include <string>
 #include "llm_client.hpp"
 
+// 图片工具。内部只负责"解析参数 -> 调 Image / ImageStitcher 的方法 -> 写盘 -> 返回一句描述",
+// 不在这里做任何图像算法。
+//
+// 统一约定:
+//   * 所有编辑类工具都接受可选字段 out_path;省略就覆盖原图。
+//   * 写盘走"先写 <name>.tmp.<ext> -> 删旧图 -> 改名成目标",任何一步失败原图都还在。
+//   * 失败一律返回以 "错误:" 开头的文本,不抛异常。
 namespace ImageTool {
 
 // 工具入口:入参是 JSON 字符串 {"path":"图片路径","requirement":"图片处理要求"}
@@ -12,5 +19,28 @@ namespace ImageTool {
 // 返回视觉模型按要求处理图片后的文本结果
 // 失败返回以 "错误:" 开头的说明文本
 std::string recognize_image(const std::string& argument, const std::function<LLMClient()>& provider);
+
+// ---------- 图像编辑 ----------
+
+// {"path"} -> 尺寸 / 通道 / 格式 / 文件大小。只读,不改文件
+std::string image_info(const std::string& argument);
+
+// {"path","out_path"?} -> 按 out_path 的扩展名重新编码(png/jpg/bmp/tga)
+std::string image_convert(const std::string& argument);
+
+// {"path","out_path"?} -> 3 通道补成 4 通道(alpha 全不透明)
+std::string image_convert_rgba(const std::string& argument);
+
+// {"path","x","y","w","h","out_path"?} -> 按像素矩形裁剪,原点左上角
+std::string image_crop(const std::string& argument);
+
+// {"path","w","h","out_path"?} 或 {"path","scale_x","scale_y","out_path"?} -> 缩放
+std::string image_resize(const std::string& argument);
+
+// {"path","out_path"?} -> 按 alpha 裁掉四周透明空白
+std::string image_trim(const std::string& argument);
+
+// {"path","out_path"?} -> u2net 去背景,输出带透明背景的 4 通道图
+std::string image_remove_bg(const std::string& argument);
 
 }

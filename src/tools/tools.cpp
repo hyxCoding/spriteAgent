@@ -78,6 +78,51 @@ Tools::Tools()
         [this](const std::string& argument) { return ImageTool::recognize_image(argument, m_client_provider); }
     };
 
+    // ---------- 图像编辑 ----------
+    // 全部约定:省略 out_path 就覆盖 path;覆盖前建议先用 run_shell 复制一份备份。
+    // 这些工具只做"调 Image 方法 + 写盘",不做任何算法。
+    m_tools["image_info"] = Entry{
+        "读取图片的尺寸、通道数、格式和文件大小,不修改文件。裁剪/缩放之前先用它确认尺寸,否则坐标只能靠猜",
+        R"({"type":"object","properties":{"path":{"type":"string","description":"图片文件路径"}},"required":["path"]})",
+        ImageTool::image_info
+    };
+
+    m_tools["image_convert"] = Entry{
+        "把图片重新编码成另一种格式,目标格式由 out_path 的扩展名决定(png/jpg/bmp/tga)。省略 out_path 会覆盖原文件",
+        R"({"type":"object","properties":{"path":{"type":"string","description":"输入图片路径"},"out_path":{"type":"string","description":"输出路径,扩展名决定格式。省略则覆盖 path"}},"required":["path"]})",
+        ImageTool::image_convert
+    };
+
+    m_tools["image_convert_rgba"] = Entry{
+        "给图片补上 alpha 通道(3 通道 -> 4 通道,alpha 全不透明)。裁边(trim)和去背景之前如果图没有 alpha,需要先做这一步。省略 out_path 会覆盖原图",
+        R"({"type":"object","properties":{"path":{"type":"string","description":"输入图片路径"},"out_path":{"type":"string","description":"输出路径。省略则覆盖 path"}},"required":["path"]})",
+        ImageTool::image_convert_rgba
+    };
+
+    m_tools["image_crop"] = Entry{
+        "按像素矩形裁剪图片。坐标原点在左上角,x/y 是矩形左上角,w/h 是宽高,都必须落在图片范围内。省略 out_path 会覆盖原图",
+        R"({"type":"object","properties":{"path":{"type":"string","description":"输入图片路径"},"x":{"type":"integer","description":"裁剪区域左上角横坐标,从 0 开始"},"y":{"type":"integer","description":"裁剪区域左上角纵坐标,从 0 开始"},"w":{"type":"integer","description":"裁剪宽度,单位像素"},"h":{"type":"integer","description":"裁剪高度,单位像素"},"out_path":{"type":"string","description":"输出路径。省略则覆盖 path"}},"required":["path","x","y","w","h"]})",
+        ImageTool::image_crop
+    };
+
+    m_tools["image_resize"] = Entry{
+        "缩放图片,二选一:给 w + h 缩到指定像素尺寸,或给 scale_x + scale_y 按比例缩放。用最近邻插值,适合像素风;放大普通图片会有锯齿。省略 out_path 会覆盖原图",
+        R"({"type":"object","properties":{"path":{"type":"string","description":"输入图片路径"},"w":{"type":"integer","description":"目标宽度,单位像素,需与 h 同时给出"},"h":{"type":"integer","description":"目标高度,单位像素,需与 w 同时给出"},"scale_x":{"type":"number","description":"横向缩放比例,例如 0.5 表示缩小一半,需与 scale_y 同时给出"},"scale_y":{"type":"number","description":"纵向缩放比例,需与 scale_x 同时给出"},"out_path":{"type":"string","description":"输出路径。省略则覆盖 path"}},"required":["path"]})",
+        ImageTool::image_resize
+    };
+
+    m_tools["image_trim"] = Entry{
+        "按 alpha 裁掉四周的透明空白,只保留实际内容的外接矩形。这是拼接图集、帧对齐之前的标准步骤。图片没有 alpha 时会自动补成 4 通道。省略 out_path 会覆盖原图",
+        R"({"type":"object","properties":{"path":{"type":"string","description":"输入图片路径"},"out_path":{"type":"string","description":"输出路径。省略则覆盖 path"}},"required":["path"]})",
+        ImageTool::image_trim
+    };
+
+    m_tools["image_remove_bg"] = Entry{
+        "调用 u2net 模型去掉背景,输出背景透明的 4 通道图。需要 models/u2netp.onnx 存在。CPU 上单张约 0.1-0.3 秒,批量处理会比较慢。省略 out_path 会覆盖原图",
+        R"({"type":"object","properties":{"path":{"type":"string","description":"输入图片路径"},"out_path":{"type":"string","description":"输出路径。省略则覆盖 path"}},"required":["path"]})",
+        ImageTool::image_remove_bg
+    };
+
     m_tools["run_shell"] = Entry{
         "在本机执行一条命令,返回合并后的输出和退出码。Windows 走 cmd /c,Linux/macOS 走 /bin/sh -c",
         R"({"type":"object","properties":{"cmd":{"type":"string","description":"要执行的完整命令行"},"timeout_ms":{"type":"integer","description":"超时毫秒数,默认 30000,范围 1000-600000"}},"required":["cmd"]})",
