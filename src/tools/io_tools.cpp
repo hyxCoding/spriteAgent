@@ -249,7 +249,7 @@ std::string IO::read_image_base64(const std::string& path)
     std::string out(out_len, '\0');
 
     int written = EVP_EncodeBlock(
-        reinterpret_cast<unsigned char*>(&out[0]), data.data(), static_cast<int>(data.size()));
+        reinterpret_cast<unsigned char*>(out.data()), data.data(), static_cast<int>(data.size()));
 
     if (written < 0)
         return "";

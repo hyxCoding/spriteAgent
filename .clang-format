@@ -63,6 +63,11 @@ PointerAlignment: Left
 ReferenceAlignment: Pointer
 DerivePointerAlignment: false
 
+# const/volatile 统一放左边(const auto / const T&),和 PointerAlignment 的方向一致。
+# 不设的话默认是 Leave,原样保留;而 clang-tidy 的 misc-const-correctness 自动修复
+# 产出的是 auto const(东侧),不扳回来就会和项目主流写法(55 处 const auto)冲突。
+QualifierAlignment: Left
+
 # ---------- 空格 ----------
 SpaceAfterCStyleCast: false
 SpaceAfterLogicalNot: false

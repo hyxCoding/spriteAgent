@@ -12,7 +12,7 @@ enum class Result
 {
     NotCommand,  // 不是命令,原样交给模型
     Handled,     // 是命令且已处理,继续读下一行
-    Exit         // 要求退出
+    Exit,        // 要求退出
 };
 
 // 解析并执行一条命令。对外只需要这一个入口。

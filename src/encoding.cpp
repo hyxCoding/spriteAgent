@@ -114,7 +114,7 @@ std::wstring utf8_to_wide(const std::string& s)
         return std::wstring();
 
     std::wstring w(static_cast<std::size_t>(wlen), L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), &w[0], wlen);
+    MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), w.data(), wlen);
     return w;
 }
 
@@ -130,7 +130,7 @@ std::string wide_to_utf8(const std::wstring& w)
 
     std::string s(static_cast<std::size_t>(n), '\0');
     WideCharToMultiByte(
-        CP_UTF8, 0, w.data(), static_cast<int>(w.size()), &s[0], n, nullptr, nullptr);
+        CP_UTF8, 0, w.data(), static_cast<int>(w.size()), s.data(), n, nullptr, nullptr);
     return s;
 }
 
@@ -246,7 +246,7 @@ std::string to_utf8(const std::string& s, Charset cs)
         return s;
 
     std::wstring w(static_cast<std::size_t>(wlen), L'\0');
-    MultiByteToWideChar(cp, 0, s.data(), static_cast<int>(s.size()), &w[0], wlen);
+    MultiByteToWideChar(cp, 0, s.data(), static_cast<int>(s.size()), w.data(), wlen);
     return wide_to_utf8(w);
 #else
     (void)cs;  // 非 Windows 上不猜编码,原样返回
@@ -274,7 +274,8 @@ std::string from_utf8(const std::string& s, Charset cs)
         return s;
 
     std::string out(static_cast<std::size_t>(n), '\0');
-    WideCharToMultiByte(cp, 0, w.data(), static_cast<int>(w.size()), &out[0], n, nullptr, nullptr);
+    WideCharToMultiByte(
+        cp, 0, w.data(), static_cast<int>(w.size()), out.data(), n, nullptr, nullptr);
     return out;
 #else
     (void)cs;  // 非 Windows 上内部一律 UTF-8,不需要往回转

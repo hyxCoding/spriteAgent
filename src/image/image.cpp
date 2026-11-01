@@ -53,7 +53,7 @@ enum class Format
     Png,
     Jpg,
     Bmp,
-    Tga
+    Tga,
 };
 
 Format format_of(const std::string& path)

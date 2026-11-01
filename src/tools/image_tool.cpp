@@ -475,12 +475,21 @@ std::string ImageTool::recognize_image(const std::string& argument,
     }
 
     const std::string data_url = "data:" + mime_from_path(path) + ";base64," + b64;
-    const json messages =
-        json::array({{{"role", "user"},
-                      {"content",
-                       json::array({{{"type", "text"}, {"text", requirement}},
-                                    {{"type", "image_url"},
-                                     {"image_url", {{"url", data_url}, {"detail", "auto"}}}}})}}});
+    const json messages = json::array({
+        {
+            {"role", "user"},
+            {
+                "content",
+                json::array({
+                    {{"type", "text"}, {"text", requirement}},
+                    {
+                        {"type", "image_url"},
+                        {"image_url", {{"url", data_url}, {"detail", "auto"}}},
+                    },
+                }),
+            },
+        },
+    });
 
     LLMClient client = provider();  // 每次调用现取一份,不跟主代理共用同一个对象
     const auto reply = client.chat(messages, json::array());

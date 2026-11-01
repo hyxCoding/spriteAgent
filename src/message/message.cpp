@@ -462,12 +462,17 @@ std::optional<json> msg::message_to_json(const Message& m)
         json arr = json::array();
         for (const auto& tc : m.tool_calls)
         {
-            arr.push_back({{"id", tc.id},
-                           {"type", "function"},  // OpenAI 风格需要
-                           {"function",
-                            {
-                                {"name", tc.name}, {"arguments", tc.arguments}  // 保持字符串原样
-                            }}});
+            arr.push_back({
+                {"id", tc.id},
+                {"type", "function"},  // OpenAI 风格需要
+                {
+                    "function",
+                    {
+                        {"name", tc.name},
+                        {"arguments", tc.arguments},  // 保持字符串原样
+                    },
+                },
+            });
         }
         j["tool_calls"] = std::move(arr);
     }

@@ -8,7 +8,7 @@ enum class Role
     System,
     User,
     Assistant,
-    Tool
+    Tool,
 };
 
 namespace msg
@@ -20,7 +20,7 @@ struct ContentPart
     {
         Text,
         ImageUrl,
-        Audio
+        Audio,
     } type;
     std::string text;  // Text
     std::string data;  // ImageUrl/Audio 的 data URL 或裸数据

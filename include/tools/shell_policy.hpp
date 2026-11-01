@@ -8,7 +8,7 @@ enum class ShellVerdict
 {
     Allow,
     Deny,
-    Ask
+    Ask,
 };
 
 // 只管"允不允许",和执行完全解耦:规则可配置、实现可替换、能单独测

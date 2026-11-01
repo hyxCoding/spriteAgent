@@ -47,7 +47,9 @@ std::optional<json> LLMClient::chat(const json& messages, const json& tools)
 {
     // 1. 组装标准请求体:{model, messages, stream, tools?}
     json req = {
-        {"model", config.model}, {"messages", messages}, {"stream", false}  // 非流式,一次性返回
+        {"model", config.model},
+        {"messages", messages},
+        {"stream", false},  // 非流式,一次性返回
     };
     if (!tools.empty())
     {
@@ -67,8 +69,10 @@ std::optional<json> LLMClient::chat(const json& messages, const json& tools)
     cli.set_connection_timeout(20, 0);  // 20s
     cli.set_read_timeout(kReadTimeoutSec, 0);
 
-    httplib::Headers headers = {{"Authorization", "Bearer " + config.api_key},
-                                {"Content-Type", "application/json"}};
+    httplib::Headers headers = {
+        {"Authorization", "Bearer " + config.api_key},
+        {"Content-Type", "application/json"},
+    };
 
     // error_handler_t::replace:非法 UTF-8 换成 U+FFFD 而不是抛异常。
     // 请求体里任何一处编码不合法都不该让进程 abort(输入/文件内容都可能是 GBK)

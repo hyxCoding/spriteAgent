@@ -308,7 +308,12 @@ TEST(MessageTest, ImagePartBecomesArray)
     m.role = Role::User;
     m.parts.push_back(msg::ContentPart{msg::ContentPart::Type::Text, "看图", "", "", ""});
     m.parts.push_back(msg::ContentPart{
-        msg::ContentPart::Type::ImageUrl, "", "data:image/png;base64,AAAA", "image/png", "auto"});
+        msg::ContentPart::Type::ImageUrl,
+        "",
+        "data:image/png;base64,AAAA",
+        "image/png",
+        "auto",
+    });
 
     const auto j = msg::message_to_json(m);
     ASSERT_TRUE(j.has_value());
@@ -531,21 +536,23 @@ TEST(ToolsSchemaTest, EveryRegisteredSchemaIsValid)
     std::sort(names.begin(), names.end());
     EXPECT_TRUE(std::adjacent_find(names.begin(), names.end()) == names.end()) << "工具名重复";
 
-    for (const char* want : {"calculator_add",
-                             "recognize_image",
-                             "read_file",
-                             "write_file",
-                             "edit_file",
-                             "run_shell",
-                             "spawn_subagent",
-                             "image_info",
-                             "image_convert",
-                             "image_convert_rgba",
-                             "image_crop",
-                             "image_resize",
-                             "image_trim",
-                             "image_remove_bg",
-                             "image_stitch"})
+    for (const char* want : {
+             "calculator_add",
+             "recognize_image",
+             "read_file",
+             "write_file",
+             "edit_file",
+             "run_shell",
+             "spawn_subagent",
+             "image_info",
+             "image_convert",
+             "image_convert_rgba",
+             "image_crop",
+             "image_resize",
+             "image_trim",
+             "image_remove_bg",
+             "image_stitch",
+         })
     {
         EXPECT_TRUE(std::find(names.begin(), names.end(), want) != names.end())
             << "缺少工具 " << want;
@@ -1131,13 +1138,15 @@ TEST(ImageToolArgsTest, Validation)
                   std::string::npos);
 
         // 正常:两帧拼 1x2
-        const std::string ok = ImageTool::image_stitch(json{{"out_path", out},
-                                                            {"frames", json::array({img, img})},
-                                                            {"rows", 1},
-                                                            {"cols", 2},
-                                                            {"frame_width", 8},
-                                                            {"frame_height", 8}}
-                                                           .dump());
+        const json stitch_args = {
+            {"out_path", out},
+            {"frames", json::array({img, img})},
+            {"rows", 1},
+            {"cols", 2},
+            {"frame_width", 8},
+            {"frame_height", 8},
+        };
+        const std::string ok = ImageTool::image_stitch(stitch_args.dump());
         EXPECT_TRUE(starts_with(ok, "已拼接")) << ok;
         EXPECT_NE(ok.find("16x8"), std::string::npos) << ok;
         EXPECT_TRUE(std::filesystem::exists(encoding::to_path(out)));
