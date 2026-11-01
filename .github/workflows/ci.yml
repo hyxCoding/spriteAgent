@@ -210,9 +210,19 @@ jobs:
           # include 路径改成 SYSTEM（要改 CMake）。头文件"报不报"由 .clang-tidy 的
           # HeaderFilterRegex 控制，那边已经修好，不再从命令行覆盖。
           #
-          # -n 1 -P 2：一个进程处理一个文件，两路并行。runner 是 2 核，正好吃满。
+          # -n 1 -P $(nproc)：一个进程处理一个文件，并行度按 CPU 核数走。
+          # windows-latest 是 4 核，比原来固定 2 路快接近一倍（内存也够，
+          # 单个 clang-tidy 解析 stb/json/onnxruntime 头大概几百 MB）。
+          #
+          # --quiet + --extra-arg=-Wno-everything：只静音 clang 编译器自身的诊断，
+          # 不影响 clang-tidy 的 check。第三方头能刷出几万条编译器警告，写进日志
+          # 既占带宽又拖慢整步；本地 scripts/check.sh 也是这么做的。
+          JOBS="$(nproc 2>/dev/null || echo 2)"
+          echo "并行度: $JOBS"
           find src \( -name '*.cpp' \) -print0 \
-            | xargs -0 -n 1 -P 2 "/c/Program Files/LLVM/bin/clang-tidy.exe" -p build/lint
+            | xargs -0 -n 1 -P "$JOBS" \
+                "/c/Program Files/LLVM/bin/clang-tidy.exe" -p build/lint \
+                --quiet --extra-arg=-Wno-everything
 
       - name: cppcheck
         timeout-minutes: 10
@@ -238,14 +248,21 @@ jobs:
 
           $exe = Get-ChildItem $dir -Recurse -Filter "cppcheck.exe" | Select-Object -First 1
           if (-not $exe) { throw "解包后找不到 cppcheck.exe: $dir" }
-          $std = Get-ChildItem $dir -Recurse -Filter "std.cfg" | Select-Object -First 1
-          if (-not $std) { throw "解包后找不到 std.cfg: $dir" }
 
+          # 不要传 --data-dir：cppcheck 2.14.0 没有这个选项（会报
+          # "unrecognized command line option"）。官方 MSI 的布局本来就是
+          # cppcheck.exe 和 cfg/ 同级，cppcheck 会自己找 exe 旁边的 cfg，
+          # 这也是便携版能直接解压就用的原因。这里只断言布局符合预期。
+          $cfgDir = Join-Path $exe.DirectoryName "cfg"
+          if (-not (Test-Path (Join-Path $cfgDir "std.cfg"))) {
+              throw "cppcheck.exe 旁边没有 cfg/std.cfg，解包布局不对: $($exe.DirectoryName)"
+          }
+
+          & $exe.FullName --version
           Write-Host "cppcheck : $($exe.FullName)"
-          Write-Host "cfg 目录 : $($std.DirectoryName)"
+          Write-Host "cfg 目录 : $cfgDir"
 
-          & $exe.FullName --data-dir="$($std.DirectoryName)" `
-              --project=build/lint/compile_commands.json `
+          & $exe.FullName --project=build/lint/compile_commands.json `
               --enable=warning,performance,portability `
               --suppress=missingIncludeSystem `
               --suppress=unusedFunction `
