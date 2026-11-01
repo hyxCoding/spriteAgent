@@ -169,12 +169,27 @@ jobs:
           -DBUILD_TESTS=ON
           -DBUILD_EXAMPLES=OFF
 
+      # runner 预装的 /c/Program Files/LLVM/bin/clang-format.exe 版本跟着镜像走，
+      # 而 clang-format 跨版本会改变嵌套 braced-init-list 的排版：本地 23.1.1 排过的
+      # 代码，到 runner 上会被判 -Wclang-format-violations。所以这里从 PyPI 装同一个
+      # 版本（该包按 LLVM 版本发 wheel，win_amd64 是有的），保证两边 binary 一致。
+      - name: Install clang-format (pinned)
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          python -m pip install --quiet "clang-format==23.1.1"
+          # pip 装的 console script 在 Python 的 Scripts 目录，不一定排在 LLVM 前面，
+          # 所以直接把绝对路径拿出来用，不依赖 PATH 顺序
+          CF="$(python -c 'import os, sysconfig; print(os.path.join(sysconfig.get_path("scripts"), "clang-format.exe").replace(os.sep, "/"))')"
+          "$CF" --version
+          echo "CLANG_FORMAT=$CF" >> "$GITHUB_ENV"
+
       - name: clang-format check
         timeout-minutes: 5
         shell: bash
         run: |
           find src include tests examples \( -name '*.cpp' -o -name '*.hpp' \) -print0 \
-            | xargs -0 "/c/Program Files/LLVM/bin/clang-format.exe" --dry-run --Werror
+            | xargs -0 "$CLANG_FORMAT" --dry-run --Werror
 
       - name: clang-tidy
         timeout-minutes: 20
