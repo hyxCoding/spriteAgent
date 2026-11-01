@@ -24,6 +24,11 @@ env:
   THIRD_PARTY_DIR: ${{ github.workspace }}/third_party
   OPENSSL_ROOT_DIR: ${{ github.workspace }}/third_party/openssl-win64-v3.5.8
 
+  # cppcheck 官方 MSI（自带 cfg 目录）。choco 的 cppcheck 是 winlibs 构建：
+  # FILESDIR 被写死成打包机的 R:/winlibs64ucrt_stage/...，而且包里没带 cfg，
+  # 整个 chocolatey 目录都搜不到 std.cfg。换版本只改这一行。
+  CPPCHECK_MSI_URL: https://github.com/cppcheck-opensource/cppcheck/releases/download/2.14.0/cppcheck-2.14.0-x64-Setup.msi
+
   # 改动任何一个依赖的版本都要同步改这个 key，否则缓存会拿到旧的一批
   # 这里写死 windows 而不是 runner.os：workflow 级 env 里 runner 上下文还没分配，
   # 用了会直接报 "Unrecognized named-value: 'runner'"。反正所有 job 都是 windows-latest。
@@ -42,8 +47,9 @@ jobs:
       - name: Setup MSVC
         uses: ilammy/msvc-dev-cmd@v1
 
+      # cppcheck 不在这里装，见下面 cppcheck 那步（官方 MSI 解包，choco 的包缺 cfg）
       - name: Install tools
-        run: choco install llvm cppcheck ninja -y --no-progress
+        run: choco install llvm ninja -y --no-progress
 
       - name: Restore third_party
         uses: actions/cache@v4
@@ -213,35 +219,40 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
+          $ProgressPreference = "SilentlyContinue"
 
-          # choco 装的 cppcheck 2.14.0 是 winlibs 构建，编译时把 FILESDIR 写死成打包机的
-          # R:/winlibs64ucrt_stage/inst_cppcheck-2.14.0/share/Cppcheck，runner 上没这个路径，
-          # 于是找不到 std.cfg 直接退出。这里把 cfg 找出来，用 --data-dir 显式指过去。
-          #
-          # 搜索范围是整个 choco 安装目录，不是 lib/cppcheck：choco 的 cppcheck 是 meta 包，
-          # 真正带文件的可能是 cppcheck.portable 之类的子包，写死包名会漏掉。
-          $chocoRoot = $env:ChocolateyInstall
-          if (-not $chocoRoot) { $chocoRoot = "C:\ProgramData\chocolatey" }
-          if (-not (Test-Path $chocoRoot)) { throw "找不到 choco 安装目录: $chocoRoot" }
-
-          $stdCfg = Get-ChildItem $chocoRoot -Recurse -Filter "std.cfg" `
-              -ErrorAction SilentlyContinue | Select-Object -First 1
-          if (-not $stdCfg) {
-              Write-Host "=== $chocoRoot/lib 下已安装的包 ==="
-              Get-ChildItem (Join-Path $chocoRoot "lib") -Directory -ErrorAction SilentlyContinue |
-                  ForEach-Object { Write-Host "  $($_.Name)" }
-              throw "整个 choco 目录里都没有 std.cfg，这个 cppcheck 包没带 cfg"
+          # choco 的 cppcheck 是 winlibs 构建：FILESDIR 编译时写死成打包机的
+          # R:/winlibs64ucrt_stage/inst_cppcheck-2.14.0/share/Cppcheck，而且包里
+          # 根本没带 cfg 目录（递归搜遍整个 chocolatey 目录也没有 std.cfg）。
+          # 所以改用官方 MSI：自带 cfg，用 msiexec /a 做管理安装——只解包不写系统，
+          # 不需要管理员权限，也不留安装记录。
+          $msi = Join-Path $env:RUNNER_TEMP "cppcheck.msi"
+          $dir = Join-Path $env:RUNNER_TEMP "cppcheck"
+          if (-not (Test-Path $dir)) {
+              Write-Host "下载 $env:CPPCHECK_MSI_URL"
+              Invoke-WebRequest -Uri $env:CPPCHECK_MSI_URL -OutFile $msi
+              $p = Start-Process msiexec.exe -Wait -PassThru -NoNewWindow `
+                  -ArgumentList @("/a", "`"$msi`"", "/qn", "TARGETDIR=`"$dir`"")
+              if ($p.ExitCode -ne 0) { throw "msiexec /a 解包失败，退出码 $($p.ExitCode)" }
           }
-          Write-Host "cfg 目录: $($stdCfg.DirectoryName)"
 
-          cppcheck --data-dir="$($stdCfg.DirectoryName)" `
+          $exe = Get-ChildItem $dir -Recurse -Filter "cppcheck.exe" | Select-Object -First 1
+          if (-not $exe) { throw "解包后找不到 cppcheck.exe: $dir" }
+          $std = Get-ChildItem $dir -Recurse -Filter "std.cfg" | Select-Object -First 1
+          if (-not $std) { throw "解包后找不到 std.cfg: $dir" }
+
+          Write-Host "cppcheck : $($exe.FullName)"
+          Write-Host "cfg 目录 : $($std.DirectoryName)"
+
+          & $exe.FullName --data-dir="$($std.DirectoryName)" `
               --project=build/lint/compile_commands.json `
               --enable=warning,performance,portability `
               --suppress=missingIncludeSystem `
               --suppress=unusedFunction `
               -i build -i third_party
 
-          # cppcheck 用非 0 退出码表示发现了问题，要把它传出去
+          # cppcheck 默认即使发现问题也返回 0，只有硬错误（参数错、文件读不了）才非 0。
+          # 想让它卡 CI 就加 --error-exitcode=1，这里保持"只报告不拦截"。
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
   # ========== 2. 构建 + 测试 ==========
