@@ -32,7 +32,7 @@ env:
   # 改动任何一个依赖的版本都要同步改这个 key，否则缓存会拿到旧的一批
   # 这里写死 windows 而不是 runner.os：workflow 级 env 里 runner 上下文还没分配，
   # 用了会直接报 "Unrecognized named-value: 'runner'"。反正所有 job 都是 windows-latest。
-  DEPS_CACHE_KEY: windows-thirdparty-gtest1.18-json3.12-httplib0.61-ort1.19-openssl3.5.8
+  DEPS_CACHE_KEY: windows-thirdparty-gtest1.18-json3.12-curl8.23-ort1.19-openssl3.5.8
 
 jobs:
   # ========== 1. 代码质量 ==========
@@ -85,7 +85,7 @@ jobs:
           }
           Write-Host "headers 就绪"
 
-      - name: Fetch archives (googletest + httplib + onnxruntime)
+      - name: Fetch archives (googletest + curl + onnxruntime)
         shell: pwsh
         timeout-minutes: 15
         run: |
@@ -113,8 +113,10 @@ jobs:
 
           Get-Dep "https://github.com/google/googletest/archive/refs/tags/v1.18.0.zip" `
                   "googletest-1.18.0"
-          Get-Dep "https://github.com/yhirose/cpp-httplib/archive/refs/tags/v0.61.0.zip" `
-                  "cpp-httplib-0.61.0"
+          # curl 的 tag 名用下划线:curl-8_23_0,不是 8.23.0。
+          # 解压后的顶层目录是 curl-curl-8_23_0,Get-Dep 会统一改名成 curl-8.23.0
+          Get-Dep "https://github.com/curl/curl/archive/refs/tags/curl-8_23_0.zip" `
+                  "curl-8.23.0"
           Get-Dep "https://github.com/microsoft/onnxruntime/releases/download/v1.19.0/onnxruntime-win-x64-1.19.0.zip" `
                   "onnxruntime-win-x64-1.19.0"
           Write-Host "archives 就绪"
@@ -147,7 +149,8 @@ jobs:
               "$tp/stb/stb_image.h"
               "$tp/stb/stb_image_write.h"
               "$tp/nlohmann_json/json.hpp"
-              "$tp/cpp-httplib-0.61.0/httplib.h"
+              "$tp/curl-8.23.0/include/curl/curl.h"
+              "$tp/curl-8.23.0/CMakeLists.txt"
               "$tp/onnxruntime-win-x64-1.19.0/include/onnxruntime_cxx_api.h"
               "$tp/onnxruntime-win-x64-1.19.0/lib/onnxruntime.lib"
               "$tp/onnxruntime-win-x64-1.19.0/lib/onnxruntime.dll"
@@ -206,7 +209,7 @@ jobs:
           # 只处理命令行显式列出的文件，不会自己去扫数据库。
           #
           # 慢的真正原因不是"扫了第三方库的源文件"，而是每个 TU 都会把 src 里 include 的
-          # stb / json / httplib / onnxruntime 头完整解析一遍 —— 这部分躲不掉，除非把那些
+          # stb / json / curl / onnxruntime 头完整解析一遍 —— 这部分躲不掉，除非把那些
           # include 路径改成 SYSTEM（要改 CMake）。头文件"报不报"由 .clang-tidy 的
           # HeaderFilterRegex 控制，那边已经修好，不再从命令行覆盖。
           #
@@ -262,11 +265,17 @@ jobs:
           Write-Host "cppcheck : $($exe.FullName)"
           Write-Host "cfg 目录 : $cfgDir"
 
+          # 排除路径要同时给相对和绝对两种形式：compile_commands.json 里记的是
+          # 绝对路径，而 --project 模式下 cppcheck 的 -i 是按这些路径去比的，
+          # 光写 -i third_party 可能匹配不上。
+          # 现在 third_party 里有 curl 的源码（100+ 个 .c，add_subdirectory 编的），
+          # 漏排的话 cppcheck 会把它们全扫一遍，又慢又刷一堆第三方噪音。
           & $exe.FullName --project=build/lint/compile_commands.json `
               --enable=warning,performance,portability `
               --suppress=missingIncludeSystem `
               --suppress=unusedFunction `
-              -i build -i third_party
+              -i build -i third_party `
+              -i "$env:GITHUB_WORKSPACE/build" -i "$env:THIRD_PARTY_DIR"
 
           # cppcheck 默认即使发现问题也返回 0，只有硬错误（参数错、文件读不了）才非 0。
           # 想让它卡 CI 就加 --error-exitcode=1，这里保持"只报告不拦截"。
@@ -342,7 +351,7 @@ jobs:
           }
           Write-Host "headers 就绪"
 
-      - name: Fetch archives (googletest + httplib + onnxruntime)
+      - name: Fetch archives (googletest + curl + onnxruntime)
         shell: pwsh
         timeout-minutes: 15
         run: |
@@ -369,8 +378,10 @@ jobs:
 
           Get-Dep "https://github.com/google/googletest/archive/refs/tags/v1.18.0.zip" `
                   "googletest-1.18.0"
-          Get-Dep "https://github.com/yhirose/cpp-httplib/archive/refs/tags/v0.61.0.zip" `
-                  "cpp-httplib-0.61.0"
+          # curl 的 tag 名用下划线:curl-8_23_0,不是 8.23.0。
+          # 解压后的顶层目录是 curl-curl-8_23_0,Get-Dep 会统一改名成 curl-8.23.0
+          Get-Dep "https://github.com/curl/curl/archive/refs/tags/curl-8_23_0.zip" `
+                  "curl-8.23.0"
           Get-Dep "https://github.com/microsoft/onnxruntime/releases/download/v1.19.0/onnxruntime-win-x64-1.19.0.zip" `
                   "onnxruntime-win-x64-1.19.0"
           Write-Host "archives 就绪"
@@ -401,7 +412,8 @@ jobs:
               "$tp/stb/stb_image.h"
               "$tp/stb/stb_image_write.h"
               "$tp/nlohmann_json/json.hpp"
-              "$tp/cpp-httplib-0.61.0/httplib.h"
+              "$tp/curl-8.23.0/include/curl/curl.h"
+              "$tp/curl-8.23.0/CMakeLists.txt"
               "$tp/onnxruntime-win-x64-1.19.0/include/onnxruntime_cxx_api.h"
               "$tp/onnxruntime-win-x64-1.19.0/lib/onnxruntime.lib"
               "$tp/onnxruntime-win-x64-1.19.0/lib/onnxruntime.dll"

@@ -10,8 +10,8 @@
 //             image.cpp image_stitcher.cpp image_tool.cpp tools.cpp
 //             calculator.cpp agent.cpp llm_client.cpp
 //     (tools.cpp 引用 agent/llm_client,image_tool.cpp 引用 io_tools,所以这几个必须一起链)
-//   * include:third_party/stb、nlohmann_json、onnxruntime、cpp-httplib、openssl
-//   * 链接库:onnxruntime、libssl、libcrypto、ws2_32、crypt32
+//   * include:third_party/stb、nlohmann_json、onnxruntime、curl、openssl
+//   * 链接库:onnxruntime、libcurl、libssl、libcrypto、ws2_32、crypt32
 //
 // 关于 <stb_image.h>:这里只取声明,不定义 STB_IMAGE_IMPLEMENTATION ——
 // 实现已经在 src/image/image.cpp 里,重复定义会撞符号。

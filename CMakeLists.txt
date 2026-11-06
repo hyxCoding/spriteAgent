@@ -1,5 +1,8 @@
 cmake_minimum_required(VERSION 3.20)
-project(spriteAgent VERSION 0.1.0 LANGUAGES CXX)
+# 本项目源码只有 C++,但 curl 是纯 C 项目(ThirdParty.cmake 里 add_subdirectory 从源码编)。
+# 顶层显式声明 C 语言,不依赖 curl 子目录 project() 里再去 enable_language(C) ——
+# 那样在部分生成器上会出 "C compiler identification is unknown"。
+project(spriteAgent VERSION 0.1.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)

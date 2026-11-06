@@ -168,7 +168,7 @@ tidy_one() {
     local f="$1"
     local log="$OUT/${f//\//_}.log"
     # --quiet                     去掉 "N warnings generated." 统计行
-    # --extra-arg=-Wno-everything 静音 clang 编译器自身的诊断(stb/json/httplib
+    # --extra-arg=-Wno-everything 静音 clang 编译器自身的诊断(stb/json/curl
     #                             会产出几万条),不影响 clang-tidy 的 check
     if [[ "${FIX:-0}" -eq 1 ]]; then
         # --fix                 只对"有自动修复"的诊断生效,没 fix 的照常只报告

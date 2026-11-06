@@ -15,7 +15,12 @@
 set(THIRD_PARTY_DIR "D:/third_party" CACHE PATH "第三方库根目录")
 
 set(ONNXRUNTIME_ROOT "${THIRD_PARTY_DIR}/onnxruntime-win-x64-1.19.0")
-set(OPENSSL_ROOT     "${THIRD_PARTY_DIR}/openssl-win64-v3.5.8")
+# 变量名故意不叫 OPENSSL_ROOT:CMake 3.27+ 的 CMP0144 把 <PACKAGENAME>_ROOT
+# 当成 find_package 的搜索根,叫 OPENSSL_ROOT 会被 curl 里的 find_package(OpenSSL)
+# 看到并报 "OPENSSL_ROOT is set ... find_package is ignoring the variable"。
+# OPENSSL_ROOT_DIR(带 _DIR)才是 FindOpenSSL 认的变量,下面会显式设置。
+set(OPENSSL_HOME     "${THIRD_PARTY_DIR}/openssl-win64-v3.5.8")
+set(CURL_ROOT        "${THIRD_PARTY_DIR}/curl-8.23.0")
 
 # ========== 依赖存在性检查 ==========
 # 这里列的是"后面真的会用到"的文件:头文件、导入库、运行时 DLL。
@@ -24,17 +29,20 @@ set(_spriteagent_required
     "${THIRD_PARTY_DIR}/stb/stb_image.h"
     "${THIRD_PARTY_DIR}/stb/stb_image_write.h"
     "${THIRD_PARTY_DIR}/nlohmann_json/json.hpp"
-    "${THIRD_PARTY_DIR}/cpp-httplib-0.61.0/httplib.h"
+
+    # curl 是源码包,从源码编(见下面 curl 段),所以要检查头文件和 CMakeLists
+    "${CURL_ROOT}/include/curl/curl.h"
+    "${CURL_ROOT}/CMakeLists.txt"
 
     "${ONNXRUNTIME_ROOT}/include/onnxruntime_cxx_api.h"
     "${ONNXRUNTIME_ROOT}/lib/onnxruntime.lib"
     "${ONNXRUNTIME_ROOT}/lib/onnxruntime.dll"
 
-    "${OPENSSL_ROOT}/include/openssl/ssl.h"
-    "${OPENSSL_ROOT}/lib/VC/x64/MD/libssl.lib"
-    "${OPENSSL_ROOT}/lib/VC/x64/MD/libcrypto.lib"
-    "${OPENSSL_ROOT}/bin/libssl-3-x64.dll"
-    "${OPENSSL_ROOT}/bin/libcrypto-3-x64.dll"
+    "${OPENSSL_HOME}/include/openssl/ssl.h"
+    "${OPENSSL_HOME}/lib/VC/x64/MD/libssl.lib"
+    "${OPENSSL_HOME}/lib/VC/x64/MD/libcrypto.lib"
+    "${OPENSSL_HOME}/bin/libssl-3-x64.dll"
+    "${OPENSSL_HOME}/bin/libcrypto-3-x64.dll"
 )
 
 foreach(_file IN LISTS _spriteagent_required)
@@ -62,17 +70,13 @@ target_link_libraries(spriteAgent_core PUBLIC onnxruntime)
 # 这个包只带 MD(Release CRT)版,没有 MDd 目录。导入库本身不含 CRT 代码,
 # 链接不会报错;但 Debug 构建的 exe 用 /MDd,和 DLL 内部的 /MD 是两套 CRT,
 # 跨边界传 FILE* / malloc 内存时才会出问题
-set(OPENSSL_INCLUDE  "${OPENSSL_ROOT}/include")
-set(OPENSSL_LIB_DIR  "${OPENSSL_ROOT}/lib/VC/x64/MD")
-set(OPENSSL_BIN_DIR  "${OPENSSL_ROOT}/bin")
+set(OPENSSL_INCLUDE  "${OPENSSL_HOME}/include")
+set(OPENSSL_LIB_DIR  "${OPENSSL_HOME}/lib/VC/x64/MD")
+set(OPENSSL_BIN_DIR  "${OPENSSL_HOME}/bin")
 
 target_include_directories(spriteAgent_core PUBLIC
     ${OPENSSL_INCLUDE}
-    "${THIRD_PARTY_DIR}/cpp-httplib-0.61.0"
 )
-
-# 开启 HTTPS。只有 llm_client.cpp 用到,不需要传播给链接者
-target_compile_definitions(spriteAgent_core PRIVATE CPPHTTPLIB_OPENSSL_SUPPORT)
 
 target_link_directories(spriteAgent_core PUBLIC ${OPENSSL_LIB_DIR})
 target_link_libraries(spriteAgent_core PUBLIC
@@ -81,6 +85,55 @@ target_link_libraries(spriteAgent_core PUBLIC
     ws2_32
     crypt32
 )
+
+# ---------- curl ----------
+# curl-8.23.0 是**源码包**(目录里只有 configure / CMakeLists.txt,没有预编译产物),
+# 所以和 googletest 一样用 add_subdirectory 从源码编,单独给一个 binary dir,
+# 不污染 build 根目录。
+#
+# 选共享库而不是静态库:静态 libcurl 的依赖是
+#   target_link_libraries(libcurl_static PRIVATE ${CURL_LIBS})
+# 是 PRIVATE,Windows 那批系统库(ws2_32 / wldap32 / normaliz / bcrypt 等)
+# 不会传递给链接者,缺哪个符号只能在链接 exe 时才炸。共享库把这些全封在
+# libcurl.dll 里,我们只要链导入库 + 拷 DLL —— 和 onnxruntime 完全一样的模式。
+# 跨 DLL 边界只传 char*,不传 CRT 对象,所以 /MD 的 curl.dll 和 /MDd 的
+# Debug exe 混用没问题(和 OpenSSL 那几个 DLL 的情形相同)。
+#
+# find_package(OpenSSL REQUIRED) 是 curl 自己调的,它通过 imported target
+# OpenSSL::SSL / OpenSSL::Crypto 链接。我们这份 OpenSSL 是 vcpkg 布局
+# (lib/VC/x64/MD),FindOpenSSL 的自动探测在 MSVC 下对 runtime 后缀
+# (MD/MDd)有玄学,所以把三个 cache 变量直接钉死,让 find_path/find_library
+# 跳过搜索 —— 这是 CMake 的既定行为:变量已在 cache 里就不再找。
+set(OPENSSL_ROOT_DIR "${OPENSSL_HOME}")
+set(OPENSSL_INCLUDE_DIR "${OPENSSL_INCLUDE}" CACHE PATH "" FORCE)
+set(OPENSSL_SSL_LIBRARY "${OPENSSL_LIB_DIR}/libssl.lib" CACHE FILEPATH "" FORCE)
+set(OPENSSL_CRYPTO_LIBRARY "${OPENSSL_LIB_DIR}/libcrypto.lib" CACHE FILEPATH "" FORCE)
+
+# 只编 libcurl:不编 curl.exe、不要静态库、不跑测试和示例。
+# PICKY_COMPILER 关掉,别拿本项目的严格警告级别去要求 curl 自己的代码。
+set(BUILD_CURL_EXE        OFF CACHE BOOL "" FORCE)
+set(BUILD_SHARED_LIBS     ON  CACHE BOOL "" FORCE)
+set(BUILD_STATIC_LIBS     OFF CACHE BOOL "" FORCE)
+set(CURL_USE_OPENSSL      ON  CACHE BOOL "" FORCE)
+set(CURL_USE_PKGCONFIG    OFF CACHE BOOL "" FORCE)
+set(CURL_LTO              OFF CACHE BOOL "" FORCE)
+set(PICKY_COMPILER        OFF CACHE BOOL "" FORCE)
+set(CURL_BUILD_EVERYTHING OFF CACHE BOOL "" FORCE)
+
+# libpsl 是「公共后缀列表」,curl 拿它校验 cookie 的域名边界。
+# curl 里是 option(CURL_USE_LIBPSL ON) + find_package(Libpsl MODULE REQUIRED),
+# 本机没有这个库,不关掉就是 configure 阶段直接 FATAL_ERROR。
+# 本项目只发一次 POST、不碰 cookie,关掉没有任何影响。
+set(CURL_USE_LIBPSL       OFF CACHE BOOL "" FORCE)
+
+add_subdirectory("${CURL_ROOT}"
+                 "${CMAKE_BINARY_DIR}/_deps/curl"
+                 EXCLUDE_FROM_ALL)
+
+# libcurl_shared 自带 INTERFACE_INCLUDE_DIRECTORIES 指向 curl 的 include 目录,
+# 所以 <curl/curl.h> 不用再手写 include 路径。
+# PRIVATE:只有 llm_client.cpp 用到,不需要传播给可执行文件和测试。
+target_link_libraries(spriteAgent_core PRIVATE libcurl_shared)
 
 # ========== 运行时 DLL ==========
 # 用一个独立目标统一拷 DLL,主程序和测试都依赖它。
@@ -98,9 +151,22 @@ add_custom_target(spriteagent_runtime_dlls
         "${OPENSSL_BIN_DIR}/libssl-3-x64.dll"
         "${OPENSSL_BIN_DIR}/libcrypto-3-x64.dll"
         "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}"
+    # libcurl.dll 是本项目自己编出来的,用生成器表达式取实际产物路径
+    # (Windows 上文件名/后缀由 curl 的 CMake 决定,Debug 还会带 -d 后缀,不手写)。
+    # 正常情况下 curl 不自定义输出目录,会继承上面的 CMAKE_RUNTIME_OUTPUT_DIRECTORY,
+    # 也就是 DLL 已经直接落在 exe 旁边;这行是幂等兜底(copy_if_different 遇到
+    # 源和目标相同会跳过),防止哪天 curl 改了输出规则导致运行时找不到 DLL。
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+        "$<TARGET_FILE:libcurl_shared>"
+        "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}"
     COMMENT "Copying runtime DLLs"
     VERBATIM
 )
+
+# libcurl.dll 要先编出来才能拷。上面 COMMAND 里的 $<TARGET_FILE:...> 只是
+# 展开路径,add_custom_target 不会因此自动建立构建依赖,必须显式写一行,
+# 否则并行构建时 copy 可能跑在 curl 编译完成之前,拷到空文件或直接失败。
+add_dependencies(spriteagent_runtime_dlls libcurl_shared)
 
 # ========== googletest ==========
 set(GOOGLETEST_DIR "D:/third_party/googletest-1.18.0" CACHE PATH "googletest 源码根目录")

@@ -20,7 +20,7 @@ target_compile_options(test_core PRIVATE ${PROJECT_WARNINGS})
 # 输出目录不在这里设:顶层的 CMAKE_RUNTIME_OUTPUT_DIRECTORY 会被子目录继承,
 # test_core 和 spriteAgent.exe 自动落在同一层,运行时 DLL 只拷一份两边都能找到
 
-# 和主程序一样,依赖同一个 DLL 拷贝目标(onnxruntime / libssl / libcrypto)
+# 和主程序一样,依赖同一个 DLL 拷贝目标(onnxruntime / libcurl / libssl / libcrypto)
 add_dependencies(test_core spriteagent_runtime_dlls)
 
 include(GoogleTest)
