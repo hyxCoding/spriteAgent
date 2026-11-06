@@ -246,18 +246,16 @@ bool Agent::load_config(const std::string& path)
     m_clients.clear();
     for (const auto& c : j["configs"])
     {
-        // host 里可能带协议头,LLMConfig 只存裸主机名
-        std::string host = c.value("host", "");
-        const auto scheme = host.find("://");
-        if (scheme != std::string::npos)
-            host.erase(0, scheme + 3);
-
         LLMClient client;
         client.context_length = c.value("context_length", 128) * 1024;  // 配置里单位是 K
         client.compaction_threshold = c.value("compaction_threshold", 0.9f);
-        client.config.host = std::move(host);
-        client.config.port = c.value("port", 443);  // 没写就用 443
-        client.config.path = c.value("path", "");
+
+        // 去掉尾部斜杠,免得后面拼出 //chat/completions
+        std::string base_url = c.value("base_url", "");
+        while (!base_url.empty() && base_url.back() == '/')
+            base_url.pop_back();
+        client.config.base_url = std::move(base_url);
+
         client.config.model = c.value("model", "");
         client.config.api_key = c.value("api_key", "");
         m_clients.push_back(std::move(client));

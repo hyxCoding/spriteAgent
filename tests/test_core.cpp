@@ -8,7 +8,7 @@
 // 链接要求(测试目标需要和主程序看到同样的东西):
 //   * 源文件:encoding.cpp message.cpp shell_policy.cpp io_tools.cpp
 //             image.cpp image_stitcher.cpp image_tool.cpp tools.cpp
-//             calculator.cpp agent.cpp llm_client.cpp
+//             calculator.cpp agent.cpp http_client.cpp llm_client.cpp
 //     (tools.cpp 引用 agent/llm_client,image_tool.cpp 引用 io_tools,所以这几个必须一起链)
 //   * include:third_party/stb、nlohmann_json、onnxruntime、curl、openssl
 //   * 链接库:onnxruntime、libcurl、libssl、libcrypto、ws2_32、crypt32

@@ -53,6 +53,7 @@ add_library(spriteAgent_core STATIC
     src/tools/shell_policy.cpp
     src/tools/shell_tool.cpp
     src/agent.cpp
+    src/http_client.cpp
     src/llm_client.cpp
 )
 

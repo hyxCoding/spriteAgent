@@ -1,0 +1,177 @@
+#include "http_client.hpp"
+
+#include <curl/curl.h>
+
+#include <chrono>
+#include <memory>
+
+#ifdef _WIN32
+// curl.h 已经引入 winsock2.h,它必须排在老版 windows.h 之前,顺序不能调换。
+// NOMINMAX:windows.h 默认把 min/max 定义成宏,会污染后面的标准头。
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+// wincrypt.h 用到 windows.h 里的类型,必须排在它后面;但字母序会把 wincrypt
+// 排到 windows 前面,所以这一段关掉 include 重排。
+// clang-format off
+#include <openssl/err.h>
+#include <openssl/ssl.h>
+#include <openssl/x509_vfy.h>
+#include <windows.h>
+#include <wincrypt.h>
+// clang-format on
+#endif
+
+namespace
+{
+
+struct RecvCtx
+{
+    std::chrono::steady_clock::time_point t0;
+    long long* first_byte_ms;
+    std::string* body;
+};
+
+// 每收到一段就记首字节时刻并追加到 body。
+// 返回值必须是实际消费的字节数,小于 size*nmemb 会让 curl 判写失败并中止传输。
+size_t on_recv(char* ptr, size_t size, size_t nmemb, void* userdata)
+{
+    auto* ctx = static_cast<RecvCtx*>(userdata);
+    const size_t bytes = size * nmemb;
+    if (*ctx->first_byte_ms < 0)
+    {
+        *ctx->first_byte_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                  std::chrono::steady_clock::now() - ctx->t0)
+                                  .count();
+    }
+    ctx->body->append(ptr, bytes);
+    return bytes;
+}
+
+#ifdef _WIN32
+// curl 用 OpenSSL 后端时不读 Windows 系统证书存储,只认 CURLOPT_CAINFO 指向的
+// bundle 文件,而本项目的 OpenSSL 包里没有 cacert.pem。不补这一步,握手时一个
+// 可信根都没有,所有 HTTPS 请求都会失败在 CURLE_PEER_FAILED_VERIFICATION(60)。
+// 回调时机是 curl 建好 SSL_CTX、握手之前,把系统 ROOT store 的证书逐张灌进去。
+CURLcode load_windows_ca(CURL* /*curl*/, void* ssl_ctx, void* /*userptr*/)
+{
+    auto* ctx = static_cast<SSL_CTX*>(ssl_ctx);
+    X509_STORE* store = SSL_CTX_get_cert_store(ctx);
+    if (store == nullptr)
+        return CURLE_SSL_CACERT_BADFILE;
+
+    HCERTSTORE hstore = CertOpenSystemStoreA(0, "ROOT");
+    if (hstore == nullptr)
+        return CURLE_SSL_CACERT_BADFILE;
+
+    // 每次传入上一张,内部会释放上一张;传 nullptr 结束
+    PCCERT_CONTEXT cert = nullptr;
+    while ((cert = CertEnumCertificatesInStore(hstore, cert)) != nullptr)
+    {
+        const auto* der = cert->pbCertEncoded;
+        X509* x509 = d2i_X509(nullptr, &der, static_cast<long>(cert->cbCertEncoded));
+        if (x509 != nullptr)
+        {
+            // 证书已在 store 里时返回 0,不是错误,但会往错误队列塞一条,清掉
+            X509_STORE_add_cert(store, x509);
+            ERR_clear_error();
+            X509_free(x509);
+        }
+    }
+    CertCloseStore(hstore, 0);
+    return CURLE_OK;
+}
+#endif
+
+}  // namespace
+
+namespace http
+{
+
+Response post(const Request& req)
+{
+    Response res;
+    const auto t0 = std::chrono::steady_clock::now();
+
+    // 下面有多个返回点,用 unique_ptr 管,避免漏 cleanup
+    const auto curl_deleter = [](CURL* h) { curl_easy_cleanup(h); };
+    std::unique_ptr<CURL, decltype(curl_deleter)> handle(curl_easy_init(), curl_deleter);
+    if (!handle)
+    {
+        res.error = "curl_easy_init() 返回空";
+        return res;
+    }
+    CURL* c = handle.get();
+
+    // curl_slist_append 失败时返回 nullptr 并保留原链表,所以用临时变量接
+    curl_slist* headers = nullptr;
+    const auto append = [&headers](const std::string& line)
+    {
+        curl_slist* next = curl_slist_append(headers, line.c_str());
+        if (next == nullptr)
+            return false;
+        headers = next;
+        return true;
+    };
+
+    for (const auto& [name, value] : req.headers)
+    {
+        if (!append(name + ": " + value))
+        {
+            curl_slist_free_all(headers);
+            res.error = "构造请求头失败";
+            return res;
+        }
+    }
+
+    // curl 对超过 1024 字节的 POST 会自动加 "Expect: 100-continue" 并等最多 1 秒,
+    // 不少网关/WAF 处理不当会直接断连。空值头是 curl 官方的禁用写法:整条不发。
+    if (!append("Expect:"))
+    {
+        curl_slist_free_all(headers);
+        res.error = "构造请求头失败";
+        return res;
+    }
+
+    res.body.reserve(64 * 1024);
+    RecvCtx ctx{t0, &res.first_byte_ms, &res.body};
+
+    curl_easy_setopt(c, CURLOPT_URL, req.url.c_str());
+    curl_easy_setopt(c, CURLOPT_POST, 1L);
+    curl_easy_setopt(c, CURLOPT_POSTFIELDS, req.body.c_str());
+    // 显式给长度:默认按 strlen 算,省一次 strlen,也避免以后换二进制体时踩坑
+    curl_easy_setopt(c, CURLOPT_POSTFIELDSIZE, static_cast<long>(req.body.size()));
+    curl_easy_setopt(c, CURLOPT_HTTPHEADER, headers);
+    curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, on_recv);
+    curl_easy_setopt(c, CURLOPT_WRITEDATA, &ctx);
+
+    // 不用 CURLOPT_TIMEOUT(整个传输的硬上限):服务端慢慢生成、字节一直在流回来的
+    // 情况不该被误杀。低速判据才是"两次读之间的空闲时间"语义
+    curl_easy_setopt(c, CURLOPT_CONNECTTIMEOUT_MS, 20000L);
+    curl_easy_setopt(c, CURLOPT_LOW_SPEED_LIMIT, 1L);
+    curl_easy_setopt(c, CURLOPT_LOW_SPEED_TIME, req.read_timeout_sec);
+
+    curl_easy_setopt(c, CURLOPT_SSL_VERIFYPEER, 1L);
+#ifdef _WIN32
+    curl_easy_setopt(c, CURLOPT_SSL_CTX_FUNCTION, load_windows_ca);
+#endif
+
+    const CURLcode code = curl_easy_perform(c);
+    res.cost_ms =
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0)
+            .count();
+
+    curl_slist_free_all(headers);
+
+    res.curl_code = static_cast<int>(code);
+    if (code != CURLE_OK)
+    {
+        res.error = curl_easy_strerror(code);
+        return res;
+    }
+
+    curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &res.status);
+    res.ok = true;
+    return res;
+}
+
+}  // namespace http
