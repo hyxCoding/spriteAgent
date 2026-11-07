@@ -1,0 +1,25 @@
+#pragma once
+
+#include <optional>
+#include <string>
+
+// 图片/音频与线格式之间的小工具：mime 推断、data URL 拼拆、base64 解码。
+// 注意：ImageTool 里现在有一份 mime_from_path 的重复实现(image_tool.cpp:38)，
+// 迁移时删掉换这里，不要两边各留一份
+namespace adapter
+{
+
+// 按扩展名猜 mime，猜不到返回 application/octet-stream
+std::string mime_from_path(const std::string& path);
+
+// 拼成 "data:image/png;base64,xxxx"。vision 请求的 image_url.url 要这个形状
+std::string make_data_url(const std::string& mime, const std::string& base64);
+
+// 剥掉 data URL 前缀只留 base64 部分；不带前缀时原样返回
+std::string strip_data_url(const std::string& s);
+
+// 标准 base64 解码，忽略空白与换行。遇到非法字符返回 nullopt。
+// 图片生成的响应是 base64，落盘前要用它
+std::optional<std::string> base64_decode(const std::string& s);
+
+}  // namespace adapter
