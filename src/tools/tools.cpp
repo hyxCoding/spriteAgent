@@ -1,6 +1,5 @@
 #include "tools/tools.hpp"
 
-#include <iostream>
 #include <json.hpp>
 #include <utility>
 #include <vector>
@@ -185,6 +184,12 @@ Tools::Tools() : m_tools()
         R"({"type":"object","properties":{"task":{"type":"string","description":"交给子代理的完整任务描述,需包含足够上下文和明确的期望产出"}},"required":["task"]})",
         [this](const std::string& argument) { return run_subagent(argument, m_client_provider); },
     };
+
+    // 导出一份协议无关的工具声明，给适配层直接用.
+    for(const auto& kv : m_tools)
+    {
+        m_tools_info.push_back(ToolInfo{kv.first, kv.second.description, kv.second.parameters});
+    }
 }
 
 void Tools::set_client_provider(std::function<LLMClient()> provider)
@@ -202,28 +207,3 @@ std::string Tools::execute(const std::string& name, const std::string& argument)
     return "错误:找不到工具 " + name;
 }
 
-json Tools::schema() const
-{
-    json arr = json::array();
-    for (const auto& kv : m_tools)
-    {
-        auto params = json::parse(kv.second.parameters, nullptr, false);
-        if (params.is_discarded())
-        {  // 注册时 schema 写错了,跳过这个工具别把脏数据发出去
-            std::cerr << "[工具schema非法] " << kv.first << "\n";
-            continue;
-        }
-        arr.push_back({
-            {"type", "function"},
-            {
-                "function",
-                {
-                    {"name", kv.first},
-                    {"description", kv.second.description},
-                    {"parameters", std::move(params)},
-                },
-            },
-        });
-    }
-    return arr;
-}

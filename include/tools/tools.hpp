@@ -1,11 +1,14 @@
 #pragma once
 
 #include <functional>
-#include <json_fwd.hpp>
 #include <map>
 #include <string>
+#include <vector>
 
-#include "llm_client.hpp"  // 子代理要按值造一个 LLMClient,这里需要完整类型
+#include "adapter/types.hpp"  // ToolInfo 就是适配层的中性工具声明 ToolSpec
+#include "llm_client.hpp"     // 子代理要按值造一个 LLMClient,这里需要完整类型
+
+using ToolInfo = adapter::ToolSpec;
 
 class Tools
 {
@@ -30,10 +33,7 @@ class Tools
     //   Tools::instance().set_client_provider([&] { return dots; });
     void set_client_provider(std::function<LLMClient()> provider);
 
-    // OpenAI 标准 tools 数组:
-    //   [{"type":"function","function":{"name","description","parameters"}}]
-    // parameters 是 JSON Schema,直接放进请求体
-    nlohmann::json schema() const;
+    const std::vector<ToolInfo>& get_tool_info() const { return m_tools_info; }
 
    private:
     Tools();
@@ -47,6 +47,8 @@ class Tools
     };
 
     std::map<std::string, Entry> m_tools;
+
+    std::vector<ToolInfo> m_tools_info;
 
     // 子代理的客户端来源。每次 spawn 取一份拷贝,子代理不跟主代理共用同一个客户端对象
     std::function<LLMClient()> m_client_provider = [] { return LLMClient{}; };

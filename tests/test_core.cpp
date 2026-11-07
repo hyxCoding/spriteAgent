@@ -557,44 +557,36 @@ TEST(ShellPolicyTest, CustomRules)
 }
 
 // ===========================================================================
-// 4. Tools::schema:注册表本身
+// 4. Tools 注册表:get_tool_info 交给适配层的中性信息
 // ===========================================================================
 
-TEST(ToolsSchemaTest, EveryRegisteredSchemaIsValid)
+TEST(ToolsSchemaTest, EveryRegisteredToolInfoIsValid)
 {
-    const json s = Tools::instance().schema();
-    ASSERT_TRUE(s.is_array());
-    // 注册表里一共 15 个工具。schema() 遇到写坏的 JSON 是静默跳过的,
-    // 数量对不上通常意味着某条 raw string 又被写坏了
-    ASSERT_EQ(s.size(), 15u);
+    const std::vector<ToolInfo>& tools = Tools::instance().get_tool_info();
+    // 注册表里一共 15 个工具。这里不再断言线格式(type/function 那层壳),
+    // 那层壳由协议层拼;只保证交出去的 name/description/parameters 是干净的
+    ASSERT_EQ(tools.size(), 15u);
 
     std::vector<std::string> names;
-    for (const auto& t : s)
+    for (const auto& t : tools)
     {
-        ASSERT_TRUE(t.is_object());
-        ASSERT_TRUE(t.contains("type"));
-        EXPECT_EQ(t["type"].get<std::string>(), "function");
-
-        ASSERT_TRUE(t.contains("function"));
-        const json& f = t["function"];
-        ASSERT_TRUE(f.is_object());
-
-        ASSERT_TRUE(f.contains("name"));
-        ASSERT_TRUE(f["name"].is_string());
-        const std::string name = f["name"].get<std::string>();
+        const std::string& name = t.name;
         EXPECT_FALSE(name.empty());
         names.push_back(name);
 
-        ASSERT_TRUE(f.contains("description"));
-        ASSERT_TRUE(f["description"].is_string());
-        EXPECT_FALSE(f["description"].get<std::string>().empty()) << name << " 没有 description";
+        EXPECT_FALSE(t.description.empty()) << name << " 没有 description";
 
-        ASSERT_TRUE(f.contains("parameters"));
-        const json& p = f["parameters"];
+        // parameters 是注册时写死的 JSON Schema 原文,协议层会再 parse 一次。
+        // 这里先保证它确实能解析,别让脏数据一路传到请求体
+        const json p = json::parse(t.parameters, nullptr, false);
+        ASSERT_FALSE(p.is_discarded()) << name << " 的 parameters 不是合法 JSON";
         ASSERT_TRUE(p.is_object()) << name;
+
+        ASSERT_TRUE(p.contains("type")) << name;
+        ASSERT_TRUE(p["type"].is_string()) << name;
         EXPECT_EQ(p["type"].get<std::string>(), "object") << name;
 
-        ASSERT_TRUE(p.contains("properties"));
+        ASSERT_TRUE(p.contains("properties")) << name;
         ASSERT_TRUE(p["properties"].is_object()) << name;
 
         // required 里出现的每个字段都必须在 properties 里有定义

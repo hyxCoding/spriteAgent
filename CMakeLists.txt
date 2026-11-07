@@ -58,7 +58,6 @@ add_library(spriteAgent_core STATIC
     # ---------- 适配层 ----------
     src/adapter/wire.cpp
     src/adapter/mime.cpp
-    src/adapter/bridge.cpp
     src/adapter/factory.cpp
     src/adapter/openai/codec.cpp
     src/adapter/openai/chat.cpp

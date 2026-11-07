@@ -5,6 +5,7 @@
 #include <optional>
 #include <utility>
 
+#include "encoding.hpp"
 #include "http_client.hpp"
 
 using nlohmann::json;
@@ -23,12 +24,14 @@ std::string trim_slash(std::string s)
     return s;
 }
 
-// 错误体可能是一大段 HTML(网关报错)，全塞进 detail 会把日志和模型上下文都撑爆
-std::string clip(std::string s, std::size_t n)
+// 错误体可能是一大段 HTML(网关报错)，全塞进 detail 会把日志和模型上下文都撑爆。
+// 必须按 UTF-8 字符边界截断:detail 会原样回到调用方、再进模型上下文，
+// 按字节 substr 会把中文/emoji 切成半个，留下非法 UTF-8
+std::string clip(const std::string& s, std::size_t n)
 {
     if (s.size() <= n)
         return s;
-    return s.substr(0, n) + "...(已截断)";
+    return encoding::clip_utf8(s, n) + "...(已截断)";
 }
 
 // 按点号路径取一个值："error.message" -> resp["error"]["message"]

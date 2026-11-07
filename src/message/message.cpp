@@ -223,7 +223,7 @@ std::optional<std::vector<Message>> msg::load_conversation_history(const std::st
 }
 
 // ---------- 写对话历史 ----------
-// 写成标准 JSON 数组,整个文件一份文档。序列化不出来的消息跳过并提示,不影响其余。
+// 写成标准 JSON 数组,整个文件一份文档。
 bool msg::save_conversation_history(const std::vector<Message>& msgs, const std::string& path)
 {
     nlohmann::json arr = nlohmann::json::array();

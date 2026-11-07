@@ -4,7 +4,6 @@
 #include <utility>
 
 #include "adapter/adapter.hpp"
-#include "adapter/bridge.hpp"
 #include "encoding.hpp"
 #include "json.hpp"
 #include "message/message.hpp"
@@ -294,9 +293,9 @@ std::string Agent::run(const std::string& user_input)
     // 用户这句话先进上下文,再开始跑
     m_msgs.push_back(msg::make_text_message(Role::User, user_input));
 
-    // 工具声明转成与协议无关的领域类型，Agent 不认识任何线格式
-    const std::vector<adapter::ToolSpec> tool_specs =
-        adapter::tools_from_schema(Tools::instance().schema());
+    // 注册表给的就是协议无关的中性声明，直接引用单例里那份，不拷贝也不转换。
+    // 包成哪种线格式由协议层自己决定
+    const std::vector<ToolInfo>& tool_infos = Tools::instance().get_tool_info();
 
     int cnt = 0;
     while (cnt++ < m_max_turns)
@@ -311,8 +310,8 @@ std::string Agent::run(const std::string& user_input)
         // 1) 组装请求。messages 直接指向上下文，不拷贝
         adapter::ChatRequest req;
         req.messages = &m_msgs;
-        if (!tool_specs.empty())
-            req.tools = &tool_specs;
+        if (!tool_infos.empty())
+            req.tools = &tool_infos;
 
         // 2) 发请求，拿回归一化后的 assistant 消息
         auto reply = m_clients[m_current_client].chat(req);

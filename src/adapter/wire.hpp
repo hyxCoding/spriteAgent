@@ -44,7 +44,7 @@ public:
 
     // 一次做完：拼 URL、加鉴权、发请求、诊断日志、状态码分类、JSON 解析、错误体探测。
     // 失败时 detail 里带原始响应体(截断过)，调用方可以直接展示给模型看
-    Result<json> post_json(const std::string& suffix, const json& body) const;
+    Result<nlohmann::json> post_json(const std::string& suffix, const nlohmann::json& body) const;
 
     const LLMConfig& cfg() const
     {
