@@ -1,5 +1,6 @@
 #pragma once
 
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -79,7 +80,10 @@ struct ChatRequest
 {
     const std::vector<msg::Message>* messages = nullptr;
     const std::vector<ToolSpec>* tools = nullptr;
-    float temperature = -1.0f;  // <0 表示不发这个字段，用服务端默认
+
+    // 请求级覆盖。不填就用 LLMConfig 里的默认值；两边都没有就不发这个字段，
+    std::optional<float> temperature;
+    std::optional<int> max_tokens;
 };
 
 struct ChatResponse

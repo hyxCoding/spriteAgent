@@ -26,16 +26,25 @@ public:
         if (req.messages == nullptr)
             return make_error<ChatResponse>(Err::BadResponse, "messages 不能为空");
 
-        // 1. 组装标准请求体:{model, messages, stream, tools?, temperature?}
+        // 1. 组装标准请求体:{model, messages, stream, tools?, temperature?, max_tokens?}
         json body = {
             {"model", m_wire.cfg().model},
             {"messages", encode_messages(*req.messages)},
-            {"stream", false},  // 非流式，一次性返回
+            // 固定 false：http 层是攒完整 body 才返回的，发 stream:true 会拿到 SSE 文本、
+            // json 解析必失败。config.stream 先留着，等传输层支持分块再启用
+            {"stream", false},
         };
         if (req.tools != nullptr && !req.tools->empty())
             body["tools"] = encode_tools(*req.tools);  // 不传工具时干脆不要这个字段
-        if (req.temperature >= 0.0f)
-            body["temperature"] = static_cast<double>(req.temperature);  // json 存 double，显式转免得 -Wdouble-promotion
+
+        // 请求级覆盖优先，没填就用配置里的默认值；两边都没有就不发这个字段
+        const auto temperature = req.temperature ? req.temperature : m_wire.cfg().temperature;
+        if (temperature)
+            body["temperature"] = static_cast<double>(*temperature);  // json 存 double
+
+        const auto max_tokens = req.max_tokens ? req.max_tokens : m_wire.cfg().max_tokens;
+        if (max_tokens)
+            body["max_tokens"] = *max_tokens;
 
         // 2. 发请求 + 3. 解析响应
         auto res = m_wire.post_json(m_wire.info().chat_suffix, body);

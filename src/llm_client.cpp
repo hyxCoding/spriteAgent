@@ -39,7 +39,7 @@ std::optional<std::size_t> get_total_tokens(const nlohmann::json& resp)
 
 std::optional<json> LLMClient::chat(const json& messages, const json& tools)
 {
-    // 1. 组装标准请求体:{model, messages, stream, tools?}
+    // 1. 组装标准请求体:{model, messages, stream, tools?, temperature?, max_tokens?}
     json req = {
         {"model", config.model},
         {"messages", messages},
@@ -48,6 +48,15 @@ std::optional<json> LLMClient::chat(const json& messages, const json& tools)
     if (!tools.empty())
     {
         req["tools"] = tools;  // 不传工具时干脆不要这个字段,别发空数组
+    }
+    // 没配置就不发,交给服务端默认
+    if (config.temperature)
+    {
+        req["temperature"] = static_cast<double>(*config.temperature);  // json 存 double
+    }
+    if (config.max_tokens)
+    {
+        req["max_tokens"] = *config.max_tokens;
     }
 
     // 非流式下服务端生成完整段回复才发首字节,所以它等于「允许的最长空闲时间」
@@ -124,7 +133,7 @@ std::optional<json> LLMClient::chat(const json& messages, const json& tools)
         token = calculate_tokens(hreq.body.size());
     }
 
-    if (token > static_cast<std::size_t>(compaction_threshold * context_length))
+    if (token > static_cast<std::size_t>(config.compaction_threshold * config.context_length))
     {
         needCompaction = true;
     }

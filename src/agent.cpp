@@ -247,10 +247,21 @@ bool Agent::load_config(const std::string& path)
     for (const auto& c : j["configs"])
     {
         LLMClient client;
-        client.context_length = c.value("context_length", 128) * 1024;  // 配置里单位是 K
-        client.compaction_threshold = c.value("compaction_threshold", 0.9f);
 
-        // 去掉尾部斜杠,免得后面拼出 //chat/completions
+        // 缺省值以 config.hpp 里的为准，这里只覆盖配置文件里写了的
+        client.config.context_length = c.value("context_length", 128) * 1024;  // 配置里单位是 K
+        client.config.compaction_threshold =
+            c.value("compaction_threshold", client.config.compaction_threshold);
+        client.config.protocol = c.value("protocol", std::string("OpenAI"));
+        client.config.stream = c.value("stream", false);
+
+        // 这两个是"没写就不发这个字段"，不能拿 0 当缺省，所以用 optional
+        if (c.contains("temperature") && c["temperature"].is_number())
+            client.config.temperature = c["temperature"].get<float>();
+        if (c.contains("max_tokens") && c["max_tokens"].is_number_integer())
+            client.config.max_tokens = c["max_tokens"].get<int>();
+
+        // 去掉尾部斜杠，免得后面拼出 //chat/completions
         std::string base_url = c.value("base_url", "");
         while (!base_url.empty() && base_url.back() == '/')
             base_url.pop_back();

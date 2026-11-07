@@ -1,6 +1,8 @@
 #pragma once
 
 #include <memory>
+#include <optional>
+#include <string>
 
 #include "adapter/capability.hpp"
 #include "config.hpp"
@@ -9,11 +11,13 @@
 namespace adapter
 {
 
-// protocol 目前由调用方显式传，因为 LLMConfig 还没有 protocol 字段。
-// 等 config.hpp 加上该字段后，这里改成从 cfg 里读，其余代码不用动
-std::shared_ptr<IChat> make_chat(const LLMConfig& cfg, Protocol protocol = Protocol::OpenAI);
+// 配置里的协议名("OpenAI" / "Anthropic" / "Gemini"，大小写不敏感)-> 枚举。
+// 空串按 OpenAI 处理。
+// 认不出来返回 nullopt，调用方据此给出"不支持的协议"提示
+std::optional<Protocol> protocol_from_string(const std::string& name);
 
-std::shared_ptr<IImageGen> make_image_gen(const LLMConfig& cfg,
-                                          Protocol protocol = Protocol::OpenAI);
+std::shared_ptr<IChat> make_chat(const LLMConfig& cfg);
+
+std::shared_ptr<IImageGen> make_image_gen(const LLMConfig& cfg);
 
 }  // namespace adapter

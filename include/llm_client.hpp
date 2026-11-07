@@ -12,10 +12,6 @@ struct LLMClient
 
     bool needCompaction = false;
 
-    int context_length = 128 * 1024;  // 128K上下文
-
-    float compaction_threshold = 0.8f;  // 上下文到80%后开始压缩
-
     LLMConfig config;
 
     // 发一轮标准 OpenAI /chat/completions 请求
