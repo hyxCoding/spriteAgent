@@ -4,8 +4,8 @@
 #include <memory>
 #include <utility>
 
-#include "adapter/openai/codec.hpp"
 #include "adapter/wire.hpp"
+#include "codec.hpp"
 
 using nlohmann::json;
 
@@ -85,7 +85,9 @@ public:
             return make_error<ImageGenResponse>(Err::BadResponse, "data 里没有可用图片");
 
         out.usage = decode_usage(resp);
-        return out;
+        Result<ImageGenResponse> res_out;
+        res_out.value = std::move(out);
+        return res_out;
     }
 
 private:

@@ -13,6 +13,8 @@
 #include <utility>
 #include <vector>
 
+#include "adapter/adapter.hpp"
+#include "adapter/mime.hpp"
 #include "encoding.hpp"
 #include "image/image.hpp"
 #include "image/image_stitcher.hpp"
@@ -32,32 +34,6 @@ constexpr long long kMaxDim = 8192;
 std::string err(const std::string& msg)
 {
     return "错误:" + msg;
-}
-
-// 按扩展名猜 mime,猜不到就当二进制流
-std::string mime_from_path(const std::string& path)
-{
-    auto dot = path.find_last_of('.');
-    if (dot == std::string::npos)
-        return "application/octet-stream";
-
-    std::string ext;
-    for (size_t i = dot + 1; i < path.size(); ++i)
-    {
-        ext += static_cast<char>(std::tolower(static_cast<unsigned char>(path[i])));
-    }
-
-    if (ext == "png")
-        return "image/png";
-    if (ext == "jpg" || ext == "jpeg")
-        return "image/jpeg";
-    if (ext == "gif")
-        return "image/gif";
-    if (ext == "webp")
-        return "image/webp";
-    if (ext == "bmp")
-        return "image/bmp";
-    return "application/octet-stream";
 }
 
 // ---------- 参数解析 ----------
@@ -474,52 +450,26 @@ std::string ImageTool::recognize_image(const std::string& argument,
         return "错误:无法读取文件 " + path;
     }
 
-    const std::string data_url = "data:" + mime_from_path(path) + ";base64," + b64;
-    const json messages = json::array({
-        {
-            {"role", "user"},
-            {
-                "content",
-                json::array({
-                    {{"type", "text"}, {"text", requirement}},
-                    {
-                        {"type", "image_url"},
-                        {"image_url", {{"url", data_url}, {"detail", "auto"}}},
-                    },
-                }),
-            },
-        },
-    });
+    // 单轮多模态：图片数据只走这一次请求，不写进对话上下文。
+    // 上下文里留的是 path，想再看一次就再调一次本工具
+    adapter::VisionRequest req;
+    req.prompt = requirement;
+    req.image_url = adapter::make_data_url(adapter::mime_from_path(path), b64);
+    req.detail = "auto";
 
     LLMClient client = provider();  // 每次调用现取一份,不跟主代理共用同一个对象
-    const auto reply = client.chat(messages, json::array());
-    if (!reply || !reply->contains("content"))
+    auto res = client.vision(req);
+    if (!res)
     {
-        return "错误:图片识别请求失败或响应缺少 content";
+        return "错误:图片识别请求失败: " + res.detail;
     }
 
-    const auto& content = (*reply)["content"];
-    if (content.is_string())
+    const std::string& text = res.value.message.text;
+    if (text.empty())
     {
-        return content.get<std::string>();
+        return "错误:图片识别响应中没有可用文本";
     }
-    if (content.is_array())
-    {
-        std::string text;
-        for (const auto& part : content)
-        {
-            if (part.is_object() && part.contains("text") && part["text"].is_string())
-            {
-                if (!text.empty())
-                    text += '\n';
-                text += part["text"].get<std::string>();
-            }
-        }
-        if (!text.empty())
-            return text;
-    }
-
-    return "错误:图片识别响应中没有可用文本";
+    return text;
 }
 
 // ---------------- 图像编辑 ----------------

@@ -14,11 +14,14 @@ class IChat
 {
 public:
     virtual ~IChat() = default;
+
+    // 多轮文本对话。messages 是上下文，里面只有纯文本
     virtual Result<ChatResponse> chat(const ChatRequest& req) = 0;
+
+    // 单轮多模态：一次请求里带一张图，只拿回文本，不碰上下文。
+    virtual Result<ChatResponse> vision(const VisionRequest& req) = 0;
 };
 
-// 图片理解不单独开接口：它就是 chat 加一个 image part。
-// 单开会逼每个协议把 chat 编码写两遍
 class IImageGen
 {
 public:

@@ -174,168 +174,246 @@ int px(const Pixels& p, int x, int y, int channel)
 }  // namespace
 
 // ===========================================================================
-// 1. message:JSON 双向转换
+// 1. message:纯文本历史与落盘格式
+//
+// 这里只测 msg 模块自己那一层:构造、存盘、读回、system 提示词。
+// 内部类型 <-> 某个协议线格式的编解码在 adapter 里(src 下,测试 include 不到),
+// 所以这里断言的是"盘上写了什么",而不是"请求体长什么样"。
 // ===========================================================================
 
-TEST(MessageTest, TextMessageRoundTrip)
+namespace
+{
+
+// 读回整个文件的原始字节,用来断言盘上到底写了什么
+std::string read_file_raw(const std::string& path)
+{
+    std::ifstream f(encoding::to_path(path), std::ios::binary);
+    return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+}
+
+// 直接写一份原始文本,用来造各种坏文件
+bool write_file_raw(const std::string& path, const std::string& text)
+{
+    std::ofstream f(encoding::to_path(path), std::ios::binary | std::ios::trunc);
+    if (!f)
+        return false;
+    f.write(text.data(), static_cast<std::streamsize>(text.size()));
+    return static_cast<bool>(f);
+}
+
+}  // namespace
+
+TEST(MessageTest, MakeTextMessage)
 {
     const msg::Message m = msg::make_text_message(Role::User, "你好");
 
-    ASSERT_EQ(m.parts.size(), 1u);
-    EXPECT_EQ(m.parts[0].type, msg::ContentPart::Type::Text);
-    EXPECT_EQ(msg::text_of(m), "你好");
-
-    const auto j = msg::message_to_json(m);
-    ASSERT_TRUE(j.has_value());
-    EXPECT_EQ((*j)["role"].get<std::string>(), "user");
-    // 全是 text part 时必须压成字符串,老模型只认这种写法
-    ASSERT_TRUE((*j)["content"].is_string());
-    EXPECT_EQ((*j)["content"].get<std::string>(), "你好");
-
-    const auto back = msg::json_to_message(*j);
-    ASSERT_TRUE(back.has_value());
-    EXPECT_EQ(back->role, Role::User);
-    EXPECT_EQ(msg::text_of(*back), "你好");
+    EXPECT_EQ(m.role, Role::User);
+    EXPECT_EQ(m.text, "你好");
+    EXPECT_TRUE(m.tool_calls.empty());
+    EXPECT_TRUE(m.tool_call_id.empty());
 }
 
-TEST(MessageTest, MultipleTextPartsAreConcatenated)
+// 一整轮真实对话的往返:user -> assistant(带 tool_calls) -> tool -> assistant。
+// 四个字段全都要原样回来,尤其是 arguments —— 它是模型给的原始 JSON 文本,
+// 落盘再读回必须一字不差,不能被解析后重新序列化
+TEST(MessageTest, SaveLoadRoundTrip)
 {
-    msg::Message m{};
-    m.role = Role::User;
-    m.parts.push_back(msg::ContentPart{msg::ContentPart::Type::Text, "ab", "", "", ""});
-    m.parts.push_back(msg::ContentPart{msg::ContentPart::Type::Text, "cd", "", "", ""});
+    TempDir dir;
+    const std::string p = dir.file("context.json");
 
-    EXPECT_EQ(msg::text_of(m), "abcd");
+    std::vector<msg::Message> in;
+    in.push_back(msg::make_text_message(Role::User, "把 hero.png 转成 RGBA"));
 
-    const auto j = msg::message_to_json(m);
-    ASSERT_TRUE(j.has_value());
-    ASSERT_TRUE((*j)["content"].is_string());
-    EXPECT_EQ((*j)["content"].get<std::string>(), "abcd");
+    msg::Message a{};
+    a.role = Role::Assistant;
+    a.text = "先补 alpha。";
+    a.tool_calls.push_back(msg::ToolCall{"call_1", "image_convert_rgba", R"({"path":"hero.png"})"});
+    in.push_back(a);
+
+    msg::Message t = msg::make_text_message(Role::Tool, "已补 alpha");
+    t.tool_call_id = "call_1";
+    in.push_back(t);
+
+    in.push_back(msg::make_text_message(Role::Assistant, "完成。"));
+
+    ASSERT_TRUE(msg::save_conversation_history(in, p));
+
+    const auto out = msg::load_conversation_history(p);
+    ASSERT_TRUE(out.has_value());
+    ASSERT_EQ(out->size(), in.size());
+
+    EXPECT_EQ((*out)[0].role, Role::User);
+    EXPECT_EQ((*out)[0].text, "把 hero.png 转成 RGBA");
+    EXPECT_TRUE((*out)[0].tool_calls.empty());
+    EXPECT_TRUE((*out)[0].tool_call_id.empty());
+
+    EXPECT_EQ((*out)[1].role, Role::Assistant);
+    EXPECT_EQ((*out)[1].text, "先补 alpha。");
+    ASSERT_EQ((*out)[1].tool_calls.size(), 1u);
+    EXPECT_EQ((*out)[1].tool_calls[0].id, "call_1");
+    EXPECT_EQ((*out)[1].tool_calls[0].name, "image_convert_rgba");
+    EXPECT_EQ((*out)[1].tool_calls[0].arguments, R"({"path":"hero.png"})");
+
+    EXPECT_EQ((*out)[2].role, Role::Tool);
+    EXPECT_EQ((*out)[2].text, "已补 alpha");
+    EXPECT_EQ((*out)[2].tool_call_id, "call_1");
+
+    EXPECT_EQ((*out)[3].role, Role::Assistant);
+    EXPECT_EQ((*out)[3].text, "完成。");
 }
 
-TEST(MessageTest, EmptyPartsSerializeToEmptyString)
+// system 提示词不落盘:读回时各 agent 用自己那份重新插到最前面。
+// 这样换 agent 角色、改提示词,旧历史照样能用
+TEST(MessageTest, SystemMessageIsNotPersisted)
 {
-    msg::Message m{};
-    m.role = Role::User;
+    TempDir dir;
+    const std::string p = dir.file("context.json");
 
-    const auto j = msg::message_to_json(m);
-    ASSERT_TRUE(j.has_value());
-    ASSERT_TRUE((*j)["content"].is_string());
-    EXPECT_EQ((*j)["content"].get<std::string>(), "");
+    std::vector<msg::Message> in;
+    in.push_back(msg::make_text_message(Role::System, "你是精灵图助手"));
+    in.push_back(msg::make_text_message(Role::User, "你好"));
+
+    ASSERT_TRUE(msg::save_conversation_history(in, p));
+
+    EXPECT_EQ(read_file_raw(p).find("精灵图助手"), std::string::npos) << "system 被写进文件了";
+
+    const auto out = msg::load_conversation_history(p);
+    ASSERT_TRUE(out.has_value());
+    ASSERT_EQ(out->size(), 1u);
+    EXPECT_EQ((*out)[0].role, Role::User);
+    EXPECT_EQ((*out)[0].text, "你好");
 }
 
-TEST(MessageTest, AssistantWithOnlyToolCallsUsesNullContent)
+// 落盘格式必须与协议无关。这条是回归闸门:哪天有人图省事把请求体直接 dump 下来,
+// content / parts / image_url 这些线格式的说法就会漏进文件里
+TEST(MessageTest, OnDiskShapeHasNoWireFormatFields)
 {
-    msg::Message m{};
-    m.role = Role::Assistant;
-    m.tool_calls.push_back(msg::ToolCall{"call_1", "read_file", R"({"path":"a.txt"})"});
+    TempDir dir;
+    const std::string p = dir.file("context.json");
 
-    const auto j = msg::message_to_json(m);
-    ASSERT_TRUE(j.has_value());
-    // 只带 tool_calls 时 content 必须是 null,不能是 ""
-    EXPECT_TRUE((*j)["content"].is_null());
+    std::vector<msg::Message> in;
+    in.push_back(msg::make_text_message(Role::User, "看图"));
+    ASSERT_TRUE(msg::save_conversation_history(in, p));
 
-    ASSERT_TRUE((*j)["tool_calls"].is_array());
-    ASSERT_EQ((*j)["tool_calls"].size(), 1u);
-    EXPECT_EQ((*j)["tool_calls"][0]["id"].get<std::string>(), "call_1");
-    EXPECT_EQ((*j)["tool_calls"][0]["type"].get<std::string>(), "function");
-    EXPECT_EQ((*j)["tool_calls"][0]["function"]["name"].get<std::string>(), "read_file");
-    // arguments 必须保持字符串原样,不能被解析成对象
-    EXPECT_EQ((*j)["tool_calls"][0]["function"]["arguments"].get<std::string>(),
-              R"({"path":"a.txt"})");
+    const std::string raw = read_file_raw(p);
+    const json arr = json::parse(raw, nullptr, false);
+    ASSERT_FALSE(arr.is_discarded()) << raw;
+    ASSERT_TRUE(arr.is_array());
+    ASSERT_EQ(arr.size(), 1u);
 
-    const auto back = msg::json_to_message(*j);
-    ASSERT_TRUE(back.has_value());
-    ASSERT_EQ(back->tool_calls.size(), 1u);
-    EXPECT_EQ(back->tool_calls[0].id, "call_1");
-    EXPECT_EQ(back->tool_calls[0].name, "read_file");
-    EXPECT_EQ(back->tool_calls[0].arguments, R"({"path":"a.txt"})");
+    EXPECT_TRUE(arr[0].contains("role"));
+    EXPECT_TRUE(arr[0].contains("text"));
+    EXPECT_FALSE(arr[0].contains("content"));
+    EXPECT_FALSE(arr[0].contains("parts"));
+    EXPECT_FALSE(arr[0].contains("image_url"));
 }
 
-TEST(MessageTest, ToolCallParsingNestedAndFlat)
+// 只说工具不说话时 text 为空,整个字段省略。
+// 注意不能写成 null —— 那是 OpenAI 线格式的写法,落盘层不该有协议痕迹
+TEST(MessageTest, EmptyTextOmitsField)
 {
-    // 标准 OpenAI 写法:function 是嵌套对象
-    const json nested = json::parse(R"({
-        "role": "assistant",
-        "tool_calls": [{"id":"c1","type":"function",
-                        "function":{"name":"f","arguments":"{\"a\":1}"}}]
-    })");
-    const auto m1 = msg::json_to_message(nested);
-    ASSERT_TRUE(m1.has_value());
-    ASSERT_EQ(m1->tool_calls.size(), 1u);
-    EXPECT_EQ(m1->tool_calls[0].id, "c1");
-    EXPECT_EQ(m1->tool_calls[0].name, "f");
-    EXPECT_EQ(m1->tool_calls[0].arguments, R"({"a":1})");
+    TempDir dir;
+    const std::string p = dir.file("context.json");
 
-    // 兼容扁平写法;arguments 给的是对象时要 dump 成字符串
-    const json flat = json::parse(R"({
-        "role": "assistant",
-        "tool_calls": [{"id":"c2","name":"g","arguments":{"b":2}}]
-    })");
-    const auto m2 = msg::json_to_message(flat);
-    ASSERT_TRUE(m2.has_value());
-    ASSERT_EQ(m2->tool_calls.size(), 1u);
-    EXPECT_EQ(m2->tool_calls[0].name, "g");
-    EXPECT_EQ(m2->tool_calls[0].arguments, R"({"b":2})");
+    msg::Message a{};
+    a.role = Role::Assistant;
+    a.tool_calls.push_back(msg::ToolCall{"call_1", "image_info", R"({"path":"a.png"})"});
+
+    std::vector<msg::Message> in{a};
+    ASSERT_TRUE(msg::save_conversation_history(in, p));
+
+    const json arr = json::parse(read_file_raw(p), nullptr, false);
+    ASSERT_TRUE(arr.is_array());
+    ASSERT_EQ(arr.size(), 1u);
+    EXPECT_FALSE(arr[0].contains("text"));
+    EXPECT_TRUE(arr[0].contains("tool_calls"));
+
+    const auto out = msg::load_conversation_history(p);
+    ASSERT_TRUE(out.has_value());
+    ASSERT_EQ(out->size(), 1u);
+    EXPECT_TRUE((*out)[0].text.empty());
+    ASSERT_EQ((*out)[0].tool_calls.size(), 1u);
+    EXPECT_EQ((*out)[0].tool_calls[0].name, "image_info");
 }
 
-TEST(MessageTest, RejectsInvalidMessages)
+// 单条坏数据只丢这一条,不能让整份历史报废 —— 否则一次崩溃写坏的条目
+// 会把用户之前所有对话一起带走
+TEST(MessageTest, DirtyEntriesAreSkipped)
 {
-    auto bad = [](const char* raw) { return !msg::json_to_message(json::parse(raw)).has_value(); };
+    TempDir dir;
+    const std::string p = dir.file("context.json");
 
-    EXPECT_TRUE(bad(R"({"role":"nope","content":"x"})"));              // role 未知
-    EXPECT_TRUE(bad(R"({"role":"user","content":123})"));              // content 类型非法
-    EXPECT_TRUE(bad(R"({"role":"tool","content":"r"})"));              // tool 缺 tool_call_id
-    EXPECT_TRUE(bad(R"({"role":"assistant","content":""})"));          // 空文本且无 tool_calls
-    EXPECT_TRUE(bad(R"({"role":"assistant","content":null})"));        // 同上
-    EXPECT_TRUE(bad(R"({"role":"user","tool_calls":[
-                        {"id":"c","name":"f","arguments":"{}"}]})"));  // user 不该有 tool_calls
-    EXPECT_TRUE(bad(R"({"role":"assistant","tool_calls":[
-                        {"name":"f","arguments":"{}"}]})"));           // tool_call 缺 id
+    ASSERT_TRUE(write_file_raw(p, R"([
+        {"role":"user","text":"正常"},
+        {"role":"nope","text":"未知角色"},
+        {"text":"缺 role"},
+        {"role":"tool","text":"缺 tool_call_id"},
+        {"role":"user","tool_calls":[{"id":"c","name":"f"}]},
+        {"role":"assistant"}
+    ])"));
 
-    // 合法对照:证明上面的 false 不是"全盘拒绝"
-    EXPECT_TRUE(msg::json_to_message(json::parse(R"({"role":"user","content":"hi"})")).has_value());
-    EXPECT_TRUE(
-        msg::json_to_message(json::parse(R"({"role":"tool","content":"r","tool_call_id":"c1"})"))
-            .has_value());
-    EXPECT_TRUE(
-        msg::json_to_message(json::parse(R"({"role":"assistant","content":"ok"})")).has_value());
+    const auto out = msg::load_conversation_history(p);
+    ASSERT_TRUE(out.has_value());
+    ASSERT_EQ(out->size(), 1u) << "坏条目应该被逐条跳过";
+    EXPECT_EQ((*out)[0].role, Role::User);
+    EXPECT_EQ((*out)[0].text, "正常");
 }
 
-TEST(MessageTest, ImagePartBecomesArray)
+// 文件级的四种失败路径。注意"空文件"和"文件不存在"语义不同:
+// 空文件是"这次会话还没存过",不是错误
+TEST(MessageTest, LoadFailures)
 {
-    msg::Message m{};
-    m.role = Role::User;
-    m.parts.push_back(msg::ContentPart{msg::ContentPart::Type::Text, "看图", "", "", ""});
-    m.parts.push_back(msg::ContentPart{
-        msg::ContentPart::Type::ImageUrl,
-        "",
-        "data:image/png;base64,AAAA",
-        "image/png",
-        "auto",
-    });
+    TempDir dir;
 
-    const auto j = msg::message_to_json(m);
-    ASSERT_TRUE(j.has_value());
-    // 含非 text part 时必须写成数组,不能压成字符串
-    ASSERT_TRUE((*j)["content"].is_array());
-    ASSERT_EQ((*j)["content"].size(), 2u);
-    EXPECT_EQ((*j)["content"][1]["type"].get<std::string>(), "image_url");
-    EXPECT_EQ((*j)["content"][1]["image_url"]["url"].get<std::string>(),
-              "data:image/png;base64,AAAA");
-    EXPECT_EQ((*j)["content"][1]["image_url"]["detail"].get<std::string>(), "auto");
+    EXPECT_FALSE(msg::load_conversation_history(dir.file("nope.json")).has_value());
 
-    const auto back = msg::json_to_message(*j);
-    ASSERT_TRUE(back.has_value());
-    ASSERT_EQ(back->parts.size(), 2u);
-    EXPECT_EQ(back->parts[1].data, "data:image/png;base64,AAAA");
-    EXPECT_EQ(back->parts[1].detail, "auto");
+    const std::string empty = dir.file("empty.json");
+    ASSERT_TRUE(write_file_raw(empty, ""));
+    const auto e = msg::load_conversation_history(empty);
+    ASSERT_TRUE(e.has_value());
+    EXPECT_TRUE(e->empty());
 
-    // 图片 part 没有 url 时序列化不出来
-    msg::Message broken{};
-    broken.role = Role::User;
-    broken.parts.push_back(msg::ContentPart{msg::ContentPart::Type::ImageUrl, "", "", "", ""});
-    EXPECT_FALSE(msg::message_to_json(broken).has_value());
+    const std::string broken = dir.file("broken.json");
+    ASSERT_TRUE(write_file_raw(broken, "{not json"));
+    EXPECT_FALSE(msg::load_conversation_history(broken).has_value());
+
+    // 顶层必须是数组,单个对象不行
+    const std::string obj = dir.file("obj.json");
+    ASSERT_TRUE(write_file_raw(obj, R"({"role":"user","text":"x"})"));
+    EXPECT_FALSE(msg::load_conversation_history(obj).has_value());
+
+    // 数组里一条都读不出来,等同于整份文件坏了
+    const std::string all_bad = dir.file("all_bad.json");
+    ASSERT_TRUE(write_file_raw(all_bad, R"([{"role":"nope"},{"text":"x"}])"));
+    EXPECT_FALSE(msg::load_conversation_history(all_bad).has_value());
+}
+
+TEST(MessageTest, SystemPromptFile)
+{
+    TempDir dir;
+
+    const std::string good = dir.file("system_prompt.json");
+    ASSERT_TRUE(write_file_raw(good, R"({"system_prompt":"你是精灵图助手"})"));
+
+    const auto m = msg::get_system_prompt(good);
+    ASSERT_TRUE(m.has_value());
+    EXPECT_EQ(m->role, Role::System);
+    EXPECT_EQ(m->text, "你是精灵图助手");
+
+    // 文件不存在 / 不是对象 / 缺字段 / 空串,一律 nullopt
+    EXPECT_FALSE(msg::get_system_prompt(dir.file("nope.json")).has_value());
+
+    const std::string arr = dir.file("arr.json");
+    ASSERT_TRUE(write_file_raw(arr, "[]"));
+    EXPECT_FALSE(msg::get_system_prompt(arr).has_value());
+
+    const std::string missing = dir.file("missing.json");
+    ASSERT_TRUE(write_file_raw(missing, R"({"other":"x"})"));
+    EXPECT_FALSE(msg::get_system_prompt(missing).has_value());
+
+    const std::string blank = dir.file("blank.json");
+    ASSERT_TRUE(write_file_raw(blank, R"({"system_prompt":""})"));
+    EXPECT_FALSE(msg::get_system_prompt(blank).has_value());
 }
 
 // ===========================================================================

@@ -8,8 +8,11 @@
 #include "adapter/types.hpp"
 #include "config.hpp"
 
-// 传输层：把"发一次 HTTP、判状态码、解析 JSON、探错误体、打诊断日志"这套
+// 【内部头】传输层：把"发一次 HTTP、判状态码、解析 JSON、探错误体、打诊断日志"这套
 // 与协议无关的动作收在一处。协议实现只负责拼 body、解 body，不重复写这些。
+//
+// 跟 codec.hpp 一样故意放在 src/ 下：src 是 PRIVATE include 目录，库外 include 不到。
+// 外部要发请求只能走 IChat / IImageGen，传输细节出不了 adapter。
 namespace adapter
 {
 

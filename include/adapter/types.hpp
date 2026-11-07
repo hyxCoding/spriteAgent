@@ -88,9 +88,22 @@ struct ChatRequest
 
 struct ChatResponse
 {
-    msg::Message message;       // 已归一化成内部类型，含 parts / tool_calls
+    msg::Message message;       // 已归一化成内部类型，纯文本 + tool_calls
     Usage usage;
     std::string finish_reason;  // 各协议原样透传，不翻译成枚举
+};
+
+// ---------- 单轮多模态（图片理解） ----------
+// 只在工具里用一次：一张图 + 一句要求 -> 一段文字。用完即弃，不产生上下文消息，
+// 图片数据也不进历史 —— 历史里最多留一个路径字符串。
+// 这样上下文体积只跟文字量有关，换协议换模型都不用重新编码历史。
+struct VisionRequest
+{
+    std::string prompt;     // 要看什么
+    std::string image_url;  // data:URL（本地文件）或 http(s) 地址（远程图片）
+    std::string detail;     // "auto" / "low" / "high"；空表示不发这个字段
+    std::optional<float> temperature;
+    std::optional<int> max_tokens;
 };
 
 // ---------- 图片生成 ----------

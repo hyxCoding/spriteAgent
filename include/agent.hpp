@@ -1,6 +1,7 @@
 #pragma once
 
 #include <functional>
+#include <json_fwd.hpp>
 #include <optional>
 #include <string>
 #include <vector>

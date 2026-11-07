@@ -3,6 +3,8 @@
 #include <fstream>
 #include <utility>
 
+#include "adapter/adapter.hpp"
+#include "adapter/bridge.hpp"
 #include "encoding.hpp"
 #include "json.hpp"
 #include "message/message.hpp"
@@ -128,13 +130,13 @@ void Agent::compact_context(std::vector<msg::Message>& msgs)
         if (keep_user && i == last_user)
             continue;  // 这条已经原样保留,不再进摘要
         const msg::Message& m = msgs[i];
-        std::string body = msg::text_of(m);
+        std::string body = m.text;
         for (const auto& tc : m.tool_calls)
         {
             body += " [调用工具 " + tc.name + " 参数 " + clip(tc.arguments, 300) + "]";
         }
         if (body.empty())
-            continue;  // 纯图片/音频消息,没有可摘的文本
+            continue;  // 只有 tool_calls 没文字的,前面已经拼进去了;真空的就跳过
         lines.push_back(std::string(role_name(m.role)) + ": " + clip(body, kMaxMsgChars));
     }
     if (lines.empty())
@@ -169,17 +171,17 @@ void Agent::compact_context(std::vector<msg::Message>& msgs)
         "3. 丢弃寒暄、重复内容和推理过程;不要编造记录里没有的信息。\n"
         "4. 800 字以内,信息密度优先。";
 
-    json req = json::array();
-    req.push_back({{"role", "system"}, {"content", kPrompt}});
-    req.push_back({{"role", "user"}, {"content", transcript}});
+    std::vector<msg::Message> req_msgs;
+    req_msgs.push_back(msg::make_text_message(Role::System, kPrompt));
+    req_msgs.push_back(msg::make_text_message(Role::User, transcript));
 
-    auto reply = m_clients[m_current_client].chat(req, json::array());
+    adapter::ChatRequest req;
+    req.messages = &req_msgs;
+
+    auto reply = m_clients[m_current_client].chat(req);
     if (!reply)
         return;  // 摘要请求失败就放弃这次压缩
-    auto summarized = msg::json_to_message(*reply);
-    if (!summarized)
-        return;
-    const std::string summary = msg::text_of(*summarized);
+    const std::string summary = reply.value.message.text;
     if (summary.empty())
         return;  // 空摘要会把历史直接抹掉,宁可不压
 
@@ -292,7 +294,9 @@ std::string Agent::run(const std::string& user_input)
     // 用户这句话先进上下文,再开始跑
     m_msgs.push_back(msg::make_text_message(Role::User, user_input));
 
-    const json tools = Tools::instance().schema();
+    // 工具声明转成与协议无关的领域类型，Agent 不认识任何线格式
+    const std::vector<adapter::ToolSpec> tool_specs =
+        adapter::tools_from_schema(Tools::instance().schema());
 
     int cnt = 0;
     while (cnt++ < m_max_turns)
@@ -304,41 +308,37 @@ std::string Agent::run(const std::string& user_input)
             m_clients[m_current_client].needCompaction = false;
         }
 
-        // 1) 组装标准 messages 数组
-        json messages = json::array();
-        for (const auto& m : m_msgs)
-        {
-            auto jm = msg::message_to_json(m);
-            if (!jm)
-                continue;  // 非法 part(比如空 data 的图片)整条跳过,别把 null 塞进请求
-            messages.push_back(std::move(*jm));
-        }
+        // 1) 组装请求。messages 直接指向上下文，不拷贝
+        adapter::ChatRequest req;
+        req.messages = &m_msgs;
+        if (!tool_specs.empty())
+            req.tools = &tool_specs;
 
-        // 2) 发请求,拿回 choices[0].message
-        auto reply = m_clients[m_current_client].chat(messages, tools);
+        // 2) 发请求，拿回归一化后的 assistant 消息
+        auto reply = m_clients[m_current_client].chat(req);
         if (!reply)
         {
-            return "代理请求失败";
-        }
-
-        auto m = msg::json_to_message(*reply);
-        if (!m || m->role != Role::Assistant)
-        {
             if (m_debuger)
-                m_debuger(*reply);
+                m_debuger(json{{"error", reply.detail}, {"stage", "chat"}});
 
-            return "错误,模型返回的 assistant 消息不合法";
+            return "代理请求失败: " + reply.detail;
         }
-        m_msgs.push_back(*m);  // assistant 消息(含 tool_calls)先进历史,标准要求如此
 
-        // 3) 没有工具调用,任务结束
-        if (m->tool_calls.empty())
+        // 3) assistant 消息(含 tool_calls)先进历史,标准要求如此。
+        //    calls 和文本先拷出来:下面往 m_msgs 里塞 tool 结果会让 assistant 的引用失效
+        msg::Message assistant = std::move(reply.value.message);
+        const std::vector<msg::ToolCall> calls = assistant.tool_calls;
+        const std::string assistant_text = assistant.text;
+        m_msgs.push_back(std::move(assistant));
+
+        // 4) 没有工具调用,任务结束
+        if (calls.empty())
         {
-            return msg::text_of(*m);  // 图片/音频 part 不参与返回文本
+            return assistant_text;
         }
 
-        // 4) 每个 tool_call 回一条 role=tool 消息,id 一一对应
-        for (const auto& tc : m->tool_calls)
+        // 5) 每个 tool_call 回一条 role=tool 消息,id 一一对应
+        for (const auto& tc : calls)
         {
             msg::Message tool_msg = msg::make_text_message(
                 Role::Tool, Tools::instance().execute(tc.name, tc.arguments));
@@ -347,7 +347,7 @@ std::string Agent::run(const std::string& user_input)
         }
 
         if (m_reporter)
-            m_reporter(msg::text_of(*m));  // 汇报进度
+            m_reporter(assistant_text);  // 汇报进度
     }
     return "未在规定次数内完成任务";
 }

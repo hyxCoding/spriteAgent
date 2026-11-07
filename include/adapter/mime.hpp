@@ -4,8 +4,7 @@
 #include <string>
 
 // 图片/音频与线格式之间的小工具：mime 推断、data URL 拼拆、base64 解码。
-// 注意：ImageTool 里现在有一份 mime_from_path 的重复实现(image_tool.cpp:38)，
-// 迁移时删掉换这里，不要两边各留一份
+// ImageTool 原来那份 mime_from_path 已经删掉换成这里，不要再两边各留一份
 namespace adapter
 {
 
