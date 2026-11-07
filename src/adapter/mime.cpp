@@ -1,8 +1,9 @@
 #include "adapter/mime.hpp"
 
 #include <array>
-#include <cctype>
 #include <cstddef>
+
+#include "str_util.hpp"
 
 namespace adapter
 {
@@ -32,13 +33,9 @@ std::array<unsigned char, 256> make_decode_table()
 
 std::string mime_from_path(const std::string& path)
 {
-    const auto dot = path.find_last_of('.');
-    if (dot == std::string::npos)
+    const std::string ext = str::file_ext(path);
+    if (ext.empty())
         return "application/octet-stream";
-
-    std::string ext;
-    for (std::size_t i = dot + 1; i < path.size(); ++i)
-        ext += static_cast<char>(std::tolower(static_cast<unsigned char>(path[i])));
 
     if (ext == "png")
         return "image/png";

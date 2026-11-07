@@ -4,6 +4,8 @@
 #include <json.hpp>
 #include <utility>
 
+#include "json_util.hpp"
+
 using json = nlohmann::json;
 
 namespace
@@ -40,31 +42,20 @@ ShellTool::ShellTool(ProcessRunner& runner, ShellPolicy policy)
 
 std::string ShellTool::execute(const std::string& argument) const
 {
-    auto j = json::parse(argument, nullptr, false);
-    if (j.is_discarded() || !j.is_object())
-    {
+    json j;
+    if (!json_util::as_object(argument, j))
         return "错误:参数不是合法的 JSON 对象";
-    }
-    if (!j.contains("cmd") || !j["cmd"].is_string())
-    {
-        return "错误:缺少字符串参数 cmd";
-    }
 
-    const std::string cmd = j["cmd"].get<std::string>();
+    std::string cmd;
+    if (!json_util::get_str(j, "cmd", cmd))
+        return "错误:缺少字符串参数 cmd";
     if (cmd.empty())
-    {
         return "错误:cmd 为空";
-    }
 
     int timeout_ms = kDefaultTimeoutMs;
-    if (j.contains("timeout_ms") && !j["timeout_ms"].is_null())
-    {
-        if (!j["timeout_ms"].is_number_integer())
-        {
-            return "错误:timeout_ms 必须是整数";
-        }
-        timeout_ms = std::clamp(j["timeout_ms"].get<int>(), kMinTimeoutMs, kMaxTimeoutMs);
-    }
+    if (!json_util::get_int_opt(j, "timeout_ms", timeout_ms))
+        return "错误:timeout_ms 必须是整数";
+    timeout_ms = std::clamp(timeout_ms, kMinTimeoutMs, kMaxTimeoutMs);
 
     // 1) 策略:denied 只可能来自这里
     CmdResult result;

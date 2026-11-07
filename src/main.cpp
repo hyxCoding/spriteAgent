@@ -10,6 +10,7 @@
 #include "json.hpp"
 #include "llm_client.hpp"
 #include "message/message.hpp"
+#include "str_util.hpp"
 #include "tools/tools.hpp"
 
 int main()
@@ -41,13 +42,7 @@ int main()
     // 模型名只显示最后一段;每轮现取,切换后自动生效
     auto current_name = [&agent]() -> std::string
     {
-        std::string name = agent.current_client().config.model;
-        std::size_t pos = name.find_last_of('/');
-        if (pos != std::string::npos)
-        {
-            name = name.substr(pos + 1);
-        }
-        return name;
+        return str::after_last_slash(agent.current_client().config.model);
     };
 
     std::cout << "下面由 " << current_name() << " 为你解决问题\n";

@@ -6,6 +6,7 @@
 #include <utility>
 
 #include "encoding.hpp"
+#include "str_util.hpp"
 
 #ifdef _WIN32
 #include <io.h>
@@ -15,15 +16,6 @@
 
 namespace
 {
-
-std::string to_lower(std::string s)
-{
-    for (auto& c : s)
-    {
-        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    }
-    return s;
-}
 
 bool is_word_char(char c)
 {
@@ -88,7 +80,7 @@ bool ShellPolicy::hit(const std::string& cmd, const std::vector<std::string>& pa
 
 ShellVerdict ShellPolicy::check(const std::string& cmd) const
 {
-    const std::string lower = to_lower(cmd);
+    const std::string lower = str::lower(cmd);
     if (hit(lower, m_deny))
         return ShellVerdict::Deny;
     if (hit(lower, m_ask))
@@ -118,12 +110,12 @@ bool ShellPolicy::confirm_interactive(const std::string& cmd) const
 
 void ShellPolicy::add_deny(std::string pattern)
 {
-    m_deny.push_back(to_lower(std::move(pattern)));
+    m_deny.push_back(str::lower(std::move(pattern)));
 }
 
 void ShellPolicy::add_ask(std::string pattern)
 {
-    m_ask.push_back(to_lower(std::move(pattern)));
+    m_ask.push_back(str::lower(std::move(pattern)));
 }
 
 void ShellPolicy::clear()

@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "encoding.hpp"
+#include "json_util.hpp"
 
 using nlohmann::json;
 namespace fs = std::filesystem;
@@ -76,63 +77,6 @@ std::string pad_no(std::size_t n, std::size_t width)
         s.insert(0, width - s.size(), ' ');
     }
     return s;
-}
-
-// ---------- 工具参数小工具 ----------
-
-bool parse_args(const std::string& argument, json& j)
-{
-    j = json::parse(argument, nullptr, false);
-    return !j.is_discarded() && j.is_object();
-}
-
-// 必填字符串(允许空串)
-bool need_str(const json& j, const char* key, std::string& out)
-{
-    auto it = j.find(key);
-    if (it == j.end() || !it->is_string())
-        return false;
-    out = it->get<std::string>();
-    return true;
-}
-
-// 可选非负整数,缺省用 def;给了但不是非负整数返回 false
-bool opt_size(const json& j, const char* key, std::size_t def, std::size_t& out)
-{
-    auto it = j.find(key);
-    if (it == j.end() || it->is_null())
-    {
-        out = def;
-        return true;
-    }
-    if (it->is_number_unsigned())
-    {  // 先判无符号,避免 get<long long> 溢出抛异常
-        out = static_cast<std::size_t>(it->get<unsigned long long>());
-        return true;
-    }
-    if (it->is_number_integer())
-    {
-        const long long v = it->get<long long>();
-        if (v < 0)
-            return false;
-        out = static_cast<std::size_t>(v);
-        return true;
-    }
-    return false;
-}
-
-bool opt_bool(const json& j, const char* key, bool def, bool& out)
-{
-    auto it = j.find(key);
-    if (it == j.end() || it->is_null())
-    {
-        out = def;
-        return true;
-    }
-    if (!it->is_boolean())
-        return false;
-    out = it->get<bool>();
-    return true;
 }
 
 // 按文件自己的换行风格归一化片段:CRLF 文件里 \n 补成 \r\n,LF 文件里 \r\n 压成 \n。
@@ -362,6 +306,27 @@ std::string IO::read_text(const std::string& path, std::size_t offset, std::size
     return out;
 }
 
+bool IO::ensure_parent_dir(const std::string& path, std::string& err)
+{
+    const fs::path p = to_path(path);
+    if (p.empty())
+    {
+        err = "错误:路径不是合法的 UTF-8: " + path;
+        return false;
+    }
+    if (!p.has_parent_path())
+        return true;
+
+    std::error_code ec;
+    fs::create_directories(p.parent_path(), ec);  // 已存在不算错
+    if (ec)
+    {
+        err = "错误:无法创建目录 " + path_to_utf8(p.parent_path()) + ": " + ec.message();
+        return false;
+    }
+    return true;
+}
+
 std::string IO::write_text(const std::string& path, const std::string& content, bool append)
 {
     if (path.empty())
@@ -377,21 +342,15 @@ std::string IO::write_text(const std::string& path, const std::string& content, 
         body = encoding::from_utf8(body);
     }
 
+    std::string err;
+    if (!ensure_parent_dir(path, err))
+        return err;
+
     // filesystem 的 path 构造在路径编码非法时会抛,统一兜住
     try
     {
-        const fs::path p = to_path(path);
-        if (p.has_parent_path())
-        {
-            std::error_code ec;
-            fs::create_directories(p.parent_path(), ec);  // 已存在不算错
-            if (ec)
-            {
-                return "错误:无法创建目录 " + path_to_utf8(p.parent_path()) + ": " + ec.message();
-            }
-        }
-
-        std::ofstream f(p, std::ios::binary | (append ? std::ios::app : std::ios::trunc));
+        std::ofstream f(to_path(path),
+                        std::ios::binary | (append ? std::ios::app : std::ios::trunc));
         if (!f)
             return "错误:无法写入文件: " + path;
 
@@ -528,18 +487,18 @@ std::string IO::replace_text(const std::string& path,
 std::string IO::tool_read_file(const std::string& argument)
 {
     json j;
-    if (!parse_args(argument, j))
+    if (!json_util::as_object(argument, j))
         return "错误:参数不是合法的 JSON 对象";
 
     std::string path;
-    if (!need_str(j, "path", path) || path.empty())
+    if (!json_util::get_str(j, "path", path) || path.empty())
         return "错误:缺少字符串字段 path";
 
     std::size_t offset = 1;
     std::size_t limit = 0;
-    if (!opt_size(j, "offset", 1, offset))
+    if (!json_util::get_size_opt(j, "offset", 1, offset))
         return "错误:offset 必须是非负整数";
-    if (!opt_size(j, "limit", 0, limit))
+    if (!json_util::get_size_opt(j, "limit", 0, limit))
         return "错误:limit 必须是非负整数";
 
     return read_text(path, offset, limit);
@@ -548,17 +507,17 @@ std::string IO::tool_read_file(const std::string& argument)
 std::string IO::tool_write_file(const std::string& argument)
 {
     json j;
-    if (!parse_args(argument, j))
+    if (!json_util::as_object(argument, j))
         return "错误:参数不是合法的 JSON 对象";
 
     std::string path, content;
-    if (!need_str(j, "path", path) || path.empty())
+    if (!json_util::get_str(j, "path", path) || path.empty())
         return "错误:缺少字符串字段 path";
-    if (!need_str(j, "content", content))
+    if (!json_util::get_str(j, "content", content))
         return "错误:缺少字符串字段 content";
 
     bool append = false;
-    if (!opt_bool(j, "append", false, append))
+    if (!json_util::get_bool_opt(j, "append", false, append))
         return "错误:append 必须是布尔值";
 
     return write_text(path, content, append);
@@ -567,19 +526,19 @@ std::string IO::tool_write_file(const std::string& argument)
 std::string IO::tool_edit_file(const std::string& argument)
 {
     json j;
-    if (!parse_args(argument, j))
+    if (!json_util::as_object(argument, j))
         return "错误:参数不是合法的 JSON 对象";
 
     std::string path, old_text, new_text;
-    if (!need_str(j, "path", path) || path.empty())
+    if (!json_util::get_str(j, "path", path) || path.empty())
         return "错误:缺少字符串字段 path";
-    if (!need_str(j, "old_text", old_text))
+    if (!json_util::get_str(j, "old_text", old_text))
         return "错误:缺少字符串字段 old_text";
-    if (!need_str(j, "new_text", new_text))
+    if (!json_util::get_str(j, "new_text", new_text))
         return "错误:缺少字符串字段 new_text";
 
     bool replace_all = false;
-    if (!opt_bool(j, "replace_all", false, replace_all))
+    if (!json_util::get_bool_opt(j, "replace_all", false, replace_all))
         return "错误:replace_all 必须是布尔值";
 
     return replace_text(path, old_text, new_text, replace_all);

@@ -6,19 +6,13 @@
 #include <string>
 
 #include "agent.hpp"
+#include "str_util.hpp"
 
 namespace
 {
 
 // rest 是命令名之后的整行剩余内容(已去掉首尾空白),路径类命令直接拿它当地址
 using Handler = std::function<Command::Result(Agent&, const std::string& rest)>;
-
-// 模型名只留最后一段,去掉 deepseek-ai/ 这类厂商前缀
-std::string short_name(const std::string& model)
-{
-    const std::size_t pos = model.find_last_of('/');
-    return pos == std::string::npos ? model : model.substr(pos + 1);
-}
 
 // 纯数字转 int,非法(空串/含非数字/超大)返回 0
 int to_id(const std::string& s)
@@ -74,7 +68,9 @@ Command::Result do_switch_model(Agent& agent, const std::string& rest)
     }
 
     agent.switch_client(id - 1);
-    std::cout << "模型已经切换为 " << short_name(agent.current_client().config.model) << "\n";
+    // 模型名只留最后一段,去掉 deepseek-ai/ 这类厂商前缀
+    std::cout << "模型已经切换为 " << str::after_last_slash(agent.current_client().config.model)
+              << "\n";
     return Command::Result::Handled;
 }
 

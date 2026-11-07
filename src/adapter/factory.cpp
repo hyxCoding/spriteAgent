@@ -1,33 +1,21 @@
 #include "adapter/factory.hpp"
 
-#include <cctype>
 #include <string>
 
 #include "adapter/openai/chat.hpp"
 #include "adapter/openai/image.hpp"
+#include "str_util.hpp"
 
 namespace adapter
 {
-
-namespace
-{
-
-// 配置里手写的协议名大小写不统一，统一转小写再比
-std::string to_lower(std::string s)
-{
-    for (char& c : s)
-        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
-    return s;
-}
-
-}  // namespace
 
 std::optional<Protocol> protocol_from_string(const std::string& name)
 {
     if (name.empty())
         return Protocol::OpenAI;  // 老配置文件没这个字段，按默认协议走
 
-    const std::string lower = to_lower(name);
+    // 配置里手写的协议名大小写不统一，统一转小写再比
+    const std::string lower = str::lower(name);
     if (lower == "openai")
         return Protocol::OpenAI;
     if (lower == "anthropic")

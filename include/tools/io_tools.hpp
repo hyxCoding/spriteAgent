@@ -17,6 +17,9 @@ std::string read_text(const std::string& path, std::size_t offset, std::size_t l
 // 整文件写入。append=true 时追加;父目录不存在会自动创建
 std::string write_text(const std::string& path, const std::string& content, bool append);
 
+// 建好目标文件的父目录(已存在不算错)。失败时 err 填好以 "错误:" 开头的文本
+bool ensure_parent_dir(const std::string& path, std::string& err);
+
 // 原文替换。replace_all=false 时 old_text 必须在文件里唯一匹配
 std::string replace_text(const std::string& path,
                          const std::string& old_text,

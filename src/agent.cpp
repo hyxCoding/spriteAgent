@@ -7,9 +7,22 @@
 #include "encoding.hpp"
 #include "json.hpp"
 #include "message/message.hpp"
+#include "str_util.hpp"
 #include "tools/tools.hpp"
 
 using json = nlohmann::json;
+
+namespace
+{
+
+// 摘要输入的单条截断。UTF-8 安全截断只有 encoding::clip_utf8 一份实现,
+// 这里只负责在真截断时补个省略号
+std::string clip_mark(const std::string& s, std::size_t n)
+{
+    return s.size() <= n ? s : encoding::clip_utf8(s, n) + "...";
+}
+
+}  // namespace
 
 // 压缩上下文:system 原样保留,中间一段交给当前模型压成摘要。
 // 按先后顺序挑一种策略,命中即止:
@@ -95,32 +108,6 @@ void Agent::compact_context(std::vector<msg::Message>& msgs)
     const std::size_t kMaxMsgChars = 2000;     // 摘要输入里单条消息最多取多少字符
     const std::size_t kMaxTotalChars = 40000;  // 摘要输入总字符上限
 
-    // 按字符边界截断,别把中文切成半个
-    auto clip = [](const std::string& s, std::size_t n)
-    {
-        if (s.size() <= n)
-            return s;
-        std::size_t cut = n;
-        while (cut > 0 && (static_cast<unsigned char>(s[cut]) & 0xC0) == 0x80)
-            --cut;
-        return s.substr(0, cut) + "...";
-    };
-    auto role_name = [](Role r) -> const char*
-    {
-        switch (r)
-        {
-        case Role::System:
-            return "system";
-        case Role::User:
-            return "user";
-        case Role::Assistant:
-            return "assistant";
-        case Role::Tool:
-            return "tool";
-        }
-        return "unknown";
-    };
-
     // 3) 把要压的部分拍平成纯文本;tool_calls 也带上,不然摘要不知道调过哪些工具
     std::vector<std::string> lines;
     lines.reserve(split - head);
@@ -132,11 +119,12 @@ void Agent::compact_context(std::vector<msg::Message>& msgs)
         std::string body = m.text;
         for (const auto& tc : m.tool_calls)
         {
-            body += " [调用工具 " + tc.name + " 参数 " + clip(tc.arguments, 300) + "]";
+            body += " [调用工具 " + tc.name + " 参数 " + clip_mark(tc.arguments, 300) + "]";
         }
         if (body.empty())
             continue;  // 只有 tool_calls 没文字的,前面已经拼进去了;真空的就跳过
-        lines.push_back(std::string(role_name(m.role)) + ": " + clip(body, kMaxMsgChars));
+        lines.push_back(std::string(msg::role_to_string(m.role)) + ": "
+                        + clip_mark(body, kMaxMsgChars));
     }
     if (lines.empty())
         return;
@@ -263,10 +251,7 @@ bool Agent::load_config(const std::string& path)
             client.config.max_tokens = c["max_tokens"].get<int>();
 
         // 去掉尾部斜杠，免得后面拼出 //chat/completions
-        std::string base_url = c.value("base_url", "");
-        while (!base_url.empty() && base_url.back() == '/')
-            base_url.pop_back();
-        client.config.base_url = std::move(base_url);
+        client.config.base_url = str::rstrip(c.value("base_url", std::string()), '/');
 
         client.config.model = c.value("model", "");
         client.config.api_key = c.value("api_key", "");

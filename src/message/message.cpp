@@ -6,21 +6,13 @@
 #include <utility>
 
 #include "encoding.hpp"
+#include "json_util.hpp"
 
 using msg::Message;
 using msg::ToolCall;
 
-// 对话历史的落盘格式：msg::Message 的直译，纯文本。
-//   * 不出现 content / parts / image_url 这类某个协议的说法；
-//   * 不存图片、音频的数据 —— 上下文里本来就只有文字；
-//   * 因此换协议、换模型，之前存的历史文件照样读得回来。
-namespace
-{
-
-constexpr int kIndent = 4;
-
 // ---------- Role ----------
-const char* role_to_string(Role r)
+const char* msg::role_to_string(Role r)
 {
     switch (r)
     {
@@ -33,10 +25,10 @@ const char* role_to_string(Role r)
     case Role::Tool:
         return "tool";
     }
-    return "";
+    return "unknown";
 }
 
-bool role_from_string(const std::string& s, Role& out)
+bool msg::role_from_string(const std::string& s, Role& out)
 {
     if (s == "system")
     {
@@ -61,27 +53,19 @@ bool role_from_string(const std::string& s, Role& out)
     return false;
 }
 
-// ---------- 取值小工具 ----------
-bool get_string(const nlohmann::json& j, const char* key, std::string& out)
+// 对话历史的落盘格式：msg::Message 的直译，纯文本。
+//   * 不出现 content / parts / image_url 这类某个协议的说法；
+//   * 不存图片、音频的数据 —— 上下文里本来就只有文字；
+//   * 因此换协议、换模型，之前存的历史文件照样读得回来。
+namespace
 {
-    auto it = j.find(key);
-    if (it == j.end() || !it->is_string())
-        return false;
-    out = it->get<std::string>();
-    return true;
-}
 
-void get_optional_string(const nlohmann::json& j, const char* key, std::string& out)
-{
-    auto it = j.find(key);
-    if (it != j.end() && it->is_string())
-        out = it->get<std::string>();
-}
+constexpr int kIndent = 4;
 
 // ---------- 单条消息 ----------
 nlohmann::json message_to_json(const Message& m)
 {
-    nlohmann::json j = {{"role", role_to_string(m.role)}};
+    nlohmann::json j = {{"role", msg::role_to_string(m.role)}};
 
     if (!m.text.empty())
         j["text"] = m.text;
@@ -108,12 +92,13 @@ std::optional<Message> message_from_json(const nlohmann::json& j)
     Message m{};
 
     std::string role_str;
-    if (!get_string(j, "role", role_str))
+    if (!json_util::get_str(j, "role", role_str))
         return std::nullopt;
-    if (!role_from_string(role_str, m.role))
+    if (!msg::role_from_string(role_str, m.role))
         return std::nullopt;
 
-    get_optional_string(j, "text", m.text);
+    if (!json_util::get_str_opt(j, "text", m.text))
+        return std::nullopt;
 
     auto calls = j.find("tool_calls");
     if (calls != j.end() && !calls->is_null())
@@ -127,16 +112,19 @@ std::optional<Message> message_from_json(const nlohmann::json& j)
                 return std::nullopt;
 
             ToolCall tc;
-            if (!get_string(item, "id", tc.id) || !get_string(item, "name", tc.name))
+            if (!json_util::get_str(item, "id", tc.id)
+                || !json_util::get_str(item, "name", tc.name))
                 return std::nullopt;
             if (tc.id.empty() || tc.name.empty())
                 return std::nullopt;
-            get_optional_string(item, "arguments", tc.arguments);
+            if (!json_util::get_str_opt(item, "arguments", tc.arguments))
+                return std::nullopt;
             m.tool_calls.push_back(std::move(tc));
         }
     }
 
-    get_optional_string(j, "tool_call_id", m.tool_call_id);
+    if (!json_util::get_str_opt(j, "tool_call_id", m.tool_call_id))
+        return std::nullopt;
     if (m.role == Role::Tool && m.tool_call_id.empty())
         return std::nullopt;  // tool 消息必须带 id
 

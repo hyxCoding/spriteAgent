@@ -2,6 +2,8 @@
 
 #include <utility>
 
+#include "json_util.hpp"
+
 using nlohmann::json;
 
 namespace adapter::openai
@@ -12,70 +14,6 @@ using msg::ToolCall;
 
 namespace
 {
-
-// ---------- Role 字符串 <-> 枚举 ----------
-std::optional<Role> role_from_string(const std::string& s)
-{
-    if (s == "system")
-        return Role::System;
-    if (s == "user")
-        return Role::User;
-    if (s == "assistant")
-        return Role::Assistant;
-    if (s == "tool")
-        return Role::Tool;
-    return std::nullopt;
-}
-
-const char* role_to_string(Role r)
-{
-    switch (r)
-    {
-    case Role::System:
-        return "system";
-    case Role::User:
-        return "user";
-    case Role::Assistant:
-        return "assistant";
-    case Role::Tool:
-        return "tool";
-    }
-    return "unknown";
-}
-
-template <typename T>
-bool get_required(const json& j, const char* key, T& out)
-{
-    auto it = j.find(key);
-    if (it == j.end() || it->is_null())
-        return false;
-    try
-    {
-        out = it->get<T>();
-    }
-    catch (const json::exception&)
-    {
-        return false;
-    }
-    return true;
-}
-
-template <typename T>
-bool get_optional(const json& j, const char* key, T& out)
-{
-    auto it = j.find(key);
-    if (it == j.end() || it->is_null())
-        return true;
-    try
-    {
-        out = it->get<T>();
-        return true;
-    }
-    catch (const json::exception&)
-    {
-        return false;
-    }
-}
 
 // ---------- 解析 content ----------
 // 标准写法是字符串；有的实现(以及开了多模态的历史)会写成 part 数组。
@@ -104,13 +42,13 @@ bool parse_content(const json& j, std::string& out)
             return false;
 
         std::string type;
-        if (!get_required(item, "type", type))
+        if (!json_util::get_str(item, "type", type))
             return false;
         if (type != "text")
             continue;  // 非文本 part 跳过，不报错
 
         std::string text;
-        if (!get_required(item, "text", text))
+        if (!json_util::get_str(item, "text", text))
             return false;
         out += text;  // 多个 text part 首尾相接
     }
@@ -141,14 +79,14 @@ bool parse_tool_call(const json& j, ToolCall& tc)
 {
     if (!j.is_object())
         return false;
-    if (!get_required(j, "id", tc.id))
+    if (!json_util::get_str(j, "id", tc.id))
         return false;
 
     // 标准写法：{"id":"...","type":"function","function":{"name":"...","arguments":"{...}"}}
     auto fn = j.find("function");
     if (fn != j.end() && fn->is_object())
     {
-        if (!get_required(*fn, "name", tc.name))
+        if (!json_util::get_str(*fn, "name", tc.name))
             return false;
         if (!read_arguments(*fn, tc.arguments))
             return false;
@@ -156,7 +94,7 @@ bool parse_tool_call(const json& j, ToolCall& tc)
     else
     {
         // 兼容扁平写法：{"id":"...","name":"...","arguments":"..."}
-        if (!get_required(j, "name", tc.name))
+        if (!json_util::get_str(j, "name", tc.name))
             return false;
         if (!read_arguments(j, tc.arguments))
             return false;
@@ -195,12 +133,10 @@ std::optional<Message> decode_message(const json& j)
 
     // 1) role：必填，字符串映射到枚举
     std::string role_str;
-    if (!get_required(j, "role", role_str))
+    if (!json_util::get_str(j, "role", role_str))
         return std::nullopt;
-    auto role_opt = role_from_string(role_str);
-    if (!role_opt)
+    if (!msg::role_from_string(role_str, tmp.role))
         return std::nullopt;
-    tmp.role = *role_opt;
 
     // 2) content：可选，压成一段纯文本
     if (!parse_content(j, tmp.text))
@@ -217,7 +153,7 @@ std::optional<Message> decode_message(const json& j)
     }
 
     // 4) tool_call_id：可选，仅 tool 消息需要
-    if (!get_optional(j, "tool_call_id", tmp.tool_call_id))
+    if (!json_util::get_str_opt(j, "tool_call_id", tmp.tool_call_id))
         return std::nullopt;
 
     // 5) 角色相关的语义校验
@@ -246,7 +182,7 @@ std::optional<Message> decode_message(const json& j)
 json encode_message(const Message& m)
 {
     json j;
-    j["role"] = role_to_string(m.role);
+    j["role"] = msg::role_to_string(m.role);
 
     if (m.text.empty() && !m.tool_calls.empty())
     {

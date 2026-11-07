@@ -14,6 +14,13 @@ enum class Role
 namespace msg
 {
 
+// Role 与字符串的唯一映射。以前 message / codec / agent 各存一份，
+// 连"认不出来时返回什么"都不一致("" 和 "unknown")，现在只在这里定义。
+const char* role_to_string(Role r);
+
+// 解析失败返回 false，out 不动
+bool role_from_string(const std::string& s, Role& out);
+
 struct ToolCall
 {
     std::string id;  // 模型生成,回填 tool 结果时要用

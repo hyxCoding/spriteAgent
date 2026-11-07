@@ -7,6 +7,7 @@
 
 #include "encoding.hpp"
 #include "http_client.hpp"
+#include "str_util.hpp"
 
 using nlohmann::json;
 
@@ -15,14 +16,6 @@ namespace adapter
 
 namespace
 {
-
-// 去掉尾部斜杠，免得拼出 //chat/completions
-std::string trim_slash(std::string s)
-{
-    while (!s.empty() && s.back() == '/')
-        s.pop_back();
-    return s;
-}
 
 // 错误体可能是一大段 HTML(网关报错)，全塞进 detail 会把日志和模型上下文都撑爆。
 // 必须按 UTF-8 字符边界截断:detail 会原样回到调用方、再进模型上下文，
@@ -85,7 +78,7 @@ Result<json> Wire::post_json(const std::string& suffix, const json& body) const
 {
     // 1. 组装请求
     http::Request hreq;
-    hreq.url = trim_slash(m_cfg.base_url) + suffix;
+    hreq.url = str::rstrip(m_cfg.base_url, '/') + suffix;
     hreq.headers = {
         {m_info.auth_header, m_info.auth_prefix + m_cfg.api_key},
         {"Content-Type", "application/json"},

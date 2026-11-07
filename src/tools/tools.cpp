@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "agent.hpp"
+#include "json_util.hpp"
 #include "message/message.hpp"
 #include "tools/calculator.hpp"
 #include "tools/image_tool.hpp"
@@ -33,19 +34,14 @@ ShellTool& shell_tool()
 // 代码层没有拦截。以后要硬约束,在 execute 里加一个深度判断即可。
 std::string run_subagent(const std::string& argument, const std::function<LLMClient()>& provider)
 {
-    json j = json::parse(argument, nullptr, false);
-    if (j.is_discarded() || !j.is_object())
-    {
+    json j;
+    if (!json_util::as_object(argument, j))
         return "错误:参数不是合法 JSON";
-    }
 
-    auto it = j.find("task");
-    if (it == j.end() || !it->is_string())
-    {
+    std::string task;
+    if (!json_util::get_str(j, "task", task))
         return "错误:缺少字符串字段 task";
-    }
 
-    std::string task = it->get<std::string>();
     if (task.empty())
     {
         return "错误:task 不能为空";

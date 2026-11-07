@@ -1,8 +1,6 @@
 #include "tools/image_tool.hpp"
 
 #include <algorithm>
-#include <cctype>
-#include <climits>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -18,7 +16,9 @@
 #include "encoding.hpp"
 #include "image/image.hpp"
 #include "image/image_stitcher.hpp"
+#include "json_util.hpp"
 #include "llm_client.hpp"
+#include "str_util.hpp"
 #include "tools/io_tools.hpp"
 
 using json = nlohmann::json;
@@ -38,55 +38,13 @@ std::string err(const std::string& msg)
 
 // ---------- 参数解析 ----------
 
+// 只负责把 json_util 的失败翻译成给模型看的一句话,解析规则本身不在这里
 bool parse_object(const std::string& argument, json& j, std::string& e)
 {
-    j = json::parse(argument, nullptr, false);
-    if (j.is_discarded() || !j.is_object())
-    {
-        e = err("参数不是合法的 JSON 对象");
-        return false;
-    }
-    return true;
-}
-
-bool want_string(const json& j, const char* key, std::string& out)
-{
-    auto it = j.find(key);
-    if (it == j.end() || !it->is_string())
-        return false;
-    out = it->get<std::string>();
-    return true;
-}
-
-// 整数:容忍模型把 64 写成 64.0;64.7 这种直接拒绝,免得静默截断成 64
-bool want_int(const json& j, const char* key, int& out)
-{
-    auto it = j.find(key);
-    if (it == j.end() || !it->is_number())
-        return false;
-
-    const double v = it->get<double>();
-    if (!std::isfinite(v) || v != std::floor(v))
-        return false;
-    if (v < static_cast<double>(INT_MIN) || v > static_cast<double>(INT_MAX))
-        return false;
-
-    out = static_cast<int>(v);
-    return true;
-}
-
-bool want_float(const json& j, const char* key, double& out)
-{
-    auto it = j.find(key);
-    if (it == j.end() || !it->is_number())
-        return false;
-
-    const double v = it->get<double>();
-    if (!std::isfinite(v))
-        return false;
-
-    out = v;
-    return true;
+    if (json_util::as_object(argument, j))
+        return true;
+    e = err("参数不是合法的 JSON 对象");
+    return false;
 }
 
 struct Target
@@ -97,7 +55,7 @@ struct Target
 
 bool parse_target(const json& j, Target& t, std::string& e)
 {
-    if (!want_string(j, "path", t.in) || t.in.empty())
+    if (!json_util::get_str(j, "path", t.in) || t.in.empty())
     {
         e = err("缺少非空的字符串参数 path");
         return false;
@@ -105,7 +63,7 @@ bool parse_target(const json& j, Target& t, std::string& e)
 
     t.out = t.in;
     std::string given;
-    if (want_string(j, "out_path", given) && !given.empty())
+    if (json_util::get_str(j, "out_path", given) && !given.empty())
         t.out = given;
     return true;
 }
@@ -152,7 +110,7 @@ bool parse_frames(const json& j, std::vector<FrameSpec>& out, std::string& e)
         }
         else if (item.is_object())
         {
-            if (!want_string(item, "path", f.path))
+            if (!json_util::get_str(item, "path", f.path))
             {
                 e = err(at + " 缺少字符串字段 path");
                 return false;
@@ -162,8 +120,8 @@ bool parse_frames(const json& j, std::vector<FrameSpec>& out, std::string& e)
             if (item.contains("x") || item.contains("y") || item.contains("w")
                 || item.contains("h"))
             {
-                if (!want_int(item, "x", f.x) || !want_int(item, "y", f.y)
-                    || !want_int(item, "w", f.w) || !want_int(item, "h", f.h))
+                if (!json_util::get_int(item, "x", f.x) || !json_util::get_int(item, "y", f.y)
+                    || !json_util::get_int(item, "w", f.w) || !json_util::get_int(item, "h", f.h))
                 {
                     e = err(at + " 的裁剪矩形需要 x / y / w / h 四个整数同时给出");
                     return false;
@@ -195,14 +153,10 @@ bool parse_frames(const json& j, std::vector<FrameSpec>& out, std::string& e)
 // 可选的整数字段:没给就保持 out 原值不动
 bool opt_int(const json& j, const char* key, int& out, std::string& e)
 {
-    if (!j.contains(key))
+    if (json_util::get_int_opt(j, key, out))
         return true;
-    if (!want_int(j, key, out))
-    {
-        e = err(std::string("参数 ") + key + " 必须是整数");
-        return false;
-    }
-    return true;
+    e = err(std::string("参数 ") + key + " 必须是整数");
+    return false;
 }
 
 // 可选的 0-1 之间的小数字段(含 0 和 1):没给就保持 out 原值不动
@@ -212,7 +166,7 @@ bool opt_ratio(const json& j, const char* key, float& out, std::string& e)
         return true;
 
     double v = 0.0;
-    if (!want_float(j, key, v))
+    if (!json_util::get_num(j, key, v))
     {
         e = err(std::string("参数 ") + key + " 必须是数字");
         return false;
@@ -245,24 +199,9 @@ std::string tmp_path_of(const std::string& out)
     return out.substr(0, dot) + ".tmp" + out.substr(dot);
 }
 
-std::string ext_of(const std::string& path)
-{
-    const auto base = name_begin(path);
-    const auto dot = path.find_last_of('.');
-    if (dot == std::string::npos || dot <= base)
-        return std::string();
-
-    std::string ext;
-    for (std::size_t i = dot + 1; i < path.size(); ++i)
-    {
-        ext += static_cast<char>(std::tolower(static_cast<unsigned char>(path[i])));
-    }
-    return ext;
-}
-
 std::string format_note(const std::string& path)
 {
-    const std::string ext = ext_of(path);
+    const std::string ext = str::file_ext(path);
     if (ext.empty())
         return "未知(写回时按 png 处理)";
     if (ext == "png")
@@ -279,7 +218,7 @@ std::string format_note(const std::string& path)
 // 覆盖 jpg 每次都是一次重新编码,提醒一句
 std::string lossy_note(const std::string& path)
 {
-    const std::string ext = ext_of(path);
+    const std::string ext = str::file_ext(path);
     if (ext == "jpg" || ext == "jpeg")
     {
         return "\n注意:输出是 jpeg(有损),反复操作会累积画质损失;精灵图建议先转成 png";
@@ -320,30 +259,6 @@ bool load_image(const std::string& path, Image& img, std::string& e)
     if (!img.load(path))
     {
         e = err("无法读取图片(文件不存在或格式不支持): " + path);
-        return false;
-    }
-    return true;
-}
-
-// 建好目标文件的父目录。失败时 e 已填好
-bool prepare_out(const std::string& out, std::string& e)
-{
-    const fs::path dst = encoding::to_path(out);
-    if (dst.empty())
-    {
-        e = err("输出路径不是合法的 UTF-8: " + out);
-        return false;
-    }
-
-    const fs::path parent = dst.parent_path();
-    if (parent.empty())
-        return true;
-
-    std::error_code ec;
-    fs::create_directories(parent, ec);
-    if (ec)
-    {
-        e = err("无法创建目录 " + encoding::path_to_utf8(parent) + ": " + ec.message());
         return false;
     }
     return true;
@@ -391,7 +306,7 @@ bool commit(const Image& img, const std::string& out, std::string& e)
         e = err("没有可写出的图像");
         return false;
     }
-    if (!prepare_out(out, e))
+    if (!IO::ensure_parent_dir(out, e))
         return false;
 
     const std::string tmp = tmp_path_of(out);
@@ -414,31 +329,21 @@ bool commit(const Image& img, const std::string& out, std::string& e)
 std::string ImageTool::recognize_image(const std::string& argument,
                                        const std::function<LLMClient()>& provider)
 {
-    auto j = json::parse(argument, nullptr, false);
-    if (j.is_discarded() || !j.is_object())
-    {
+    json j;
+    if (!json_util::as_object(argument, j))
         return "错误:参数不是合法的 JSON 对象";
-    }
-    if (!j.contains("path") || !j["path"].is_string())
-    {
+
+    std::string path;
+    if (!json_util::get_str(j, "path", path))
         return "错误:缺少字符串参数 path";
-    }
-
-    const std::string path = j["path"].get<std::string>();
     if (path.empty())
-    {
         return "错误:path 为空";
-    }
-    if (!j.contains("requirement") || !j["requirement"].is_string())
-    {
-        return "错误:缺少字符串参数 requirement";
-    }
 
-    const std::string requirement = j["requirement"].get<std::string>();
+    std::string requirement;
+    if (!json_util::get_str(j, "requirement", requirement))
+        return "错误:缺少字符串参数 requirement";
     if (requirement.empty())
-    {
         return "错误:requirement 为空";
-    }
     if (!provider)
     {
         return "错误:视觉模型的客户端未配置";
@@ -482,7 +387,7 @@ std::string ImageTool::image_info(const std::string& argument)
         return e;
 
     std::string path;
-    if (!want_string(j, "path", path) || path.empty())
+    if (!json_util::get_str(j, "path", path) || path.empty())
         return err("缺少非空的字符串参数 path");
 
     Image img;
@@ -579,8 +484,8 @@ std::string ImageTool::image_crop(const std::string& argument)
     int y = 0;
     int w = 0;
     int h = 0;
-    if (!want_int(j, "x", x) || !want_int(j, "y", y) || !want_int(j, "w", w)
-        || !want_int(j, "h", h))
+    if (!json_util::get_int(j, "x", x) || !json_util::get_int(j, "y", y)
+        || !json_util::get_int(j, "w", w) || !json_util::get_int(j, "h", h))
     {
         return err("需要整数参数 x / y / w / h(单位像素,原点在左上角)");
     }
@@ -647,7 +552,7 @@ std::string ImageTool::image_resize(const std::string& argument)
     {
         int w = 0;
         int h = 0;
-        if (!want_int(j, "w", w) || !want_int(j, "h", h))
+        if (!json_util::get_int(j, "w", w) || !json_util::get_int(j, "h", h))
             return err("w / h 必须是整数");
         if (w <= 0 || h <= 0)
             return err("w / h 必须大于 0");
@@ -659,7 +564,7 @@ std::string ImageTool::image_resize(const std::string& argument)
     {
         double sx = 0.0;
         double sy = 0.0;
-        if (!want_float(j, "scale_x", sx) || !want_float(j, "scale_y", sy))
+        if (!json_util::get_num(j, "scale_x", sx) || !json_util::get_num(j, "scale_y", sy))
         {
             return err("scale_x / scale_y 必须是数字");
         }
@@ -768,7 +673,7 @@ std::string ImageTool::image_stitch(const std::string& argument)
 
     // out_path 必填:拼出来是一张新图,没有"覆盖原图"这个默认值可言
     std::string out_path;
-    if (!want_string(j, "out_path", out_path) || out_path.empty())
+    if (!json_util::get_str(j, "out_path", out_path) || out_path.empty())
     {
         return err("缺少非空的字符串参数 out_path(图集是新文件,不会自动覆盖某张输入图)");
     }
@@ -820,7 +725,7 @@ std::string ImageTool::image_stitch(const std::string& argument)
     }
     if (j.contains("channels"))
     {
-        if (!want_int(j, "channels", channels))
+        if (!json_util::get_int(j, "channels", channels))
             return err("参数 channels 必须是整数");
         if (channels != 3 && channels != 4)
             return err("参数 channels 只能是 3 或 4");
@@ -930,7 +835,7 @@ std::string ImageTool::image_stitch(const std::string& argument)
         }
     }
 
-    if (!prepare_out(out_path, e))
+    if (!IO::ensure_parent_dir(out_path, e))
         return e;
 
     const std::string tmp = tmp_path_of(out_path);
