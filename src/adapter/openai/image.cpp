@@ -22,18 +22,30 @@ public:
     {
     }
 
-    Result<ImageGenResponse> generate(const ImageGenRequest& req) override
+    Result<ImageGenResponse> generate(const ImageGenRequest& req, adapter::ImageBlob::Kind kind) override
     {
         if (req.prompt.empty())
             return make_error<ImageGenResponse>(Err::BadResponse, "prompt 不能为空");
 
-        // 优先要 base64 内联，省掉一次下载往返。但有些模型/网关不理这个字段，
-        // 照样返回 url（dall-e-3 的默认形态），所以下面两种都认，url 由适配层自己下载
+        std::string return_kind;
+        switch(kind)
+        {
+            case adapter::ImageBlob::Kind::Base64:
+                return_kind = "b64_json";
+                break;
+            case adapter::ImageBlob::Kind::Url:
+                return_kind = "url";
+                break;
+            case adapter::ImageBlob::Kind::Bytes: // openai 接口没有 bytes 选项
+            default:
+                return make_error<ImageGenResponse>(Err::BadResponse, "不支持的图片返回类型");
+        }
+
         json body = {
             {"model", m_wire.cfg().model},
             {"prompt", req.prompt},
             {"n", req.n},
-            {"response_format", "b64_json"},
+            {"response_format", return_kind},
         };
         if (!req.size.empty())
             body["size"] = req.size;

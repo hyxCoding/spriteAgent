@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <string>
+#include "str_util.hpp"
 
 
 namespace
@@ -72,5 +73,13 @@ LLMClient::image_gen(const adapter::ImageGenRequest& req)
             adapter::Err::Unsupported, "当前协议不支持文生图: " + config.protocol);
     }
 
-    return client->generate(req);
+    adapter::ImageBlob::Kind kind = adapter::ImageBlob::Kind::Base64;
+
+    if (str::lower(config.image_gen_return_kind) == "url") {
+        kind = adapter::ImageBlob::Kind::Url;
+    } else if (str::lower(config.image_gen_return_kind) == "bytes") {
+        kind = adapter::ImageBlob::Kind::Bytes;
+    }
+
+    return client->generate(req, kind);
 }

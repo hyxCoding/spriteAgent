@@ -26,7 +26,7 @@ class IImageGen
 {
 public:
     virtual ~IImageGen() = default;
-    virtual Result<ImageGenResponse> generate(const ImageGenRequest& req) = 0;
+    virtual Result<ImageGenResponse> generate(const ImageGenRequest& req, adapter::ImageBlob::Kind kind) = 0;
 };
 
 }  // namespace adapter

@@ -242,6 +242,7 @@ bool Agent::load_config(const std::string& path)
         client.config.compaction_threshold =
             c.value("compaction_threshold", client.config.compaction_threshold);
         client.config.protocol = c.value("protocol", std::string("OpenAI"));
+        client.config.image_gen_return_kind = c.value("image_gen_return_kind", std::string("base64"));
         client.config.stream = c.value("stream", false);
 
         // 这两个是"没写就不发这个字段"，不能拿 0 当缺省，所以用 optional
