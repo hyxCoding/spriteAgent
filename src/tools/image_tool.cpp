@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <json.hpp>
 #include <string>
 #include <system_error>
@@ -324,6 +325,35 @@ bool commit(const Image& img, const std::string& out, std::string& e)
     return promote(tmp, out, e);
 }
 
+// 原样写字节。生成的图片是服务端已经编好的 png/jpeg/webp,解码再编码只会掉画质,
+// 所以这里不经过 Image,直接把响应里的字节落盘。落盘顺序和 commit 一致
+bool write_bytes_atomic(const std::string& out, const std::string& bytes, std::string& e)
+{
+    if (!IO::ensure_parent_dir(out, e))
+        return false;
+
+    const std::string tmp = tmp_path_of(out);
+    {
+        std::ofstream f(encoding::to_path(tmp), std::ios::binary | std::ios::trunc);
+        if (!f)
+        {
+            e = err("无法创建临时文件: " + tmp);
+            return false;
+        }
+        f.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+        f.close();
+        if (!f)
+        {
+            std::error_code ignored;
+            fs::remove(encoding::to_path(tmp), ignored);
+            e = err("写临时文件失败: " + tmp);
+            return false;
+        }
+    }  // 必须先关文件再改名:Windows 上文件还开着时 rename 会失败
+
+    return promote(tmp, out, e);
+}
+
 }  // namespace
 
 std::string ImageTool::recognize_image(const std::string& argument,
@@ -375,6 +405,111 @@ std::string ImageTool::recognize_image(const std::string& argument,
         return "错误:图片识别响应中没有可用文本";
     }
     return text;
+}
+
+std::string ImageTool::generate_image(const std::string& argument,
+                                      const std::function<LLMClient()>& provider)
+{
+    json j;
+    if (!json_util::as_object(argument, j))
+        return "错误:参数不是合法的 JSON 对象";
+
+    std::string prompt;
+    if (!json_util::get_str(j, "prompt", prompt))
+        return "错误:缺少字符串参数 prompt";
+    if (prompt.empty())
+        return "错误:prompt 为空";
+
+    std::string out_path;
+    if (!json_util::get_str(j, "out_path", out_path))
+        return "错误:缺少字符串参数 out_path";
+    if (out_path.empty())
+        return "错误:out_path 为空";
+
+    // 输出格式由 out_path 的扩展名决定,和编辑类工具保持一致。
+    // 生图接口只认 png / jpeg / webp,扩展名不在这几个里就直接拒绝 ——
+    // 否则会写出一个扩展名和真实内容对不上的文件,后面每个工具都得跟着猜
+    const std::string ext = str::file_ext(out_path);
+    std::string format;
+    if (ext == "png")
+        format = "png";
+    else if (ext == "jpg" || ext == "jpeg")
+        format = "jpeg";
+    else if (ext == "webp")
+        format = "webp";
+    else
+        return "错误:out_path 的扩展名必须是 png / jpg / jpeg / webp";
+
+    if (!provider)
+    {
+        return "错误:生图模型的客户端未配置";
+    }
+
+    adapter::ImageGenRequest req;
+    req.prompt = prompt;
+    req.output_format = format;
+
+    std::string size;
+    if (json_util::get_str_opt(j, "size", size) && !size.empty())
+        req.size = size;
+
+    std::string background;
+    if (json_util::get_str_opt(j, "background", background) && !background.empty())
+        req.background = background;
+
+    LLMClient client = provider();  // 每次调用现取一份,不跟主代理共用同一个对象
+    auto res = client.image_gen(req);
+    if (!res)
+    {
+        return "错误:生图请求失败: " + res.detail;
+    }
+
+    if (res.value.images.empty())
+    {
+        return "错误:生图响应里没有图片";
+    }
+
+    // 三种来源里只有 Url 需要额外下载,而传输层目前只有 POST,所以那种只能报错。
+    // Base64 是 OpenAI 现在的实际形态,Bytes 是留给以后其它协议直接吐二进制的
+    const adapter::ImageBlob& blob = res.value.images.front();
+    std::string bytes;
+    if (blob.kind == adapter::ImageBlob::Kind::Base64)
+    {
+        auto decoded = adapter::base64_decode(blob.data);
+        if (!decoded)
+            return "错误:生图响应里的 base64 数据无法解码";
+        bytes = std::move(*decoded);
+    }
+    else if (blob.kind == adapter::ImageBlob::Kind::Bytes)
+    {
+        bytes = blob.data;
+    }
+    else
+    {
+        return "错误:服务端返回的是图片 URL 而不是内联数据,当前没有下载能力: " + blob.data;
+    }
+
+    std::string e;
+    if (!write_bytes_atomic(out_path, bytes, e))
+        return e;
+
+    std::string out = "已生成图片: " + out_path + "\n";
+    out += "文件大小: " + human_size(bytes.size()) + "\n";
+
+    // 顺手读回来报个尺寸。读不出来不算失败 —— 文件已经写好了
+    Image img;
+    if (img.load(out_path))
+        out += "尺寸: " + size_of(img) + ", 通道: " + std::to_string(img.channels()) + "\n";
+
+    if (res.value.images.size() > 1)
+    {
+        out += "注意:响应里有 " + std::to_string(res.value.images.size())
+               + " 张图,只保存了第一张\n";
+    }
+
+    if (!out.empty() && out.back() == '\n')
+        out.pop_back();
+    return out;
 }
 
 // ---------------- 图像编辑 ----------------

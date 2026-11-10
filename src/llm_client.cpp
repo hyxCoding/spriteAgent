@@ -59,3 +59,18 @@ adapter::Result<adapter::ChatResponse> LLMClient::vision(const adapter::VisionRe
     // 这次的 token 消耗跟历史体积无关
     return client->vision(req);
 }
+
+adapter::Result<adapter::ImageGenResponse>
+LLMClient::image_gen(const adapter::ImageGenRequest& req)
+{
+    // 和 vision 不同，这里要的是图片生成能力而不是对话能力：
+    // 有的协议(比如 Anthropic)能聊天但没有文生图接口，工厂会返回 nullptr
+    auto client = adapter::make_image_gen(config);
+    if (!client)
+    {
+        return adapter::make_error<adapter::ImageGenResponse>(
+            adapter::Err::Unsupported, "当前协议不支持文生图: " + config.protocol);
+    }
+
+    return client->generate(req);
+}

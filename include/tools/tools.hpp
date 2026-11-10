@@ -28,10 +28,11 @@ class Tools
 
     std::string execute(const std::string& name, const std::string& argument);
 
-    // 子代理用哪个客户端。默认返回 LLMClient{}(config.hpp 里的默认配置)。
-    // 想让子代理跟随主代理的模型/密钥,启动时注入一次即可:
-    //   Tools::instance().set_client_provider([&] { return dots; });
-    void set_client_provider(std::function<LLMClient()> provider);
+    // ---------- 三个外部注入的客户端来源 ----------
+    // 三个都默认返回 LLMClient{}(config.hpp 里的默认配置)。想让工具跟随主代理的
+    void set_subagent_provider(std::function<LLMClient()> provider);
+    void set_vision_provider(std::function<LLMClient()> provider);
+    void set_image_gen_provider(std::function<LLMClient()> provider);
 
     const std::vector<ToolInfo>& get_tool_info() const { return m_tools_info; }
 
@@ -50,6 +51,8 @@ class Tools
 
     std::vector<ToolInfo> m_tools_info;
 
-    // 子代理的客户端来源。每次 spawn 取一份拷贝,子代理不跟主代理共用同一个客户端对象
-    std::function<LLMClient()> m_client_provider = [] { return LLMClient{}; };
+    // 三个回调各自的默认来源。任何一个没注入时,对应工具会拿到一份默认配置的客户端
+    std::function<LLMClient()> m_subagent_provider = [] { return LLMClient{}; };
+    std::function<LLMClient()> m_vision_provider = [] { return LLMClient{}; };
+    std::function<LLMClient()> m_image_gen_provider = [] { return LLMClient{}; };
 };

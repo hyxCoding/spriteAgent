@@ -37,7 +37,11 @@ int main()
             }
         });
 
-    Tools::instance().set_client_provider([&agent]() { return agent.current_client(); });
+    // 三个回调默认都跟随主代理当前的客户端。想让识图/生图走别的模型(视觉模型、
+    // 绘图模型常常和对话模型不是同一个),把对应的那行换成自己的配置即可
+    Tools::instance().set_subagent_provider([&agent]() { return agent.current_client(); });
+    Tools::instance().set_vision_provider([&agent]() { return agent.current_client(); });
+    Tools::instance().set_image_gen_provider([&agent]() { return agent.clients()[4]; });//测试
 
     // 模型名只显示最后一段;每轮现取,切换后自动生效
     auto current_name = [&agent]() -> std::string

@@ -74,12 +74,23 @@ Tools::Tools() : m_tools()
         Calculator::add,
     };
 
-    // 视觉模型由外部注入,和子代理共用 m_client_provider;捕获 this 的理由同 spawn_subagent
+    // 视觉模型由外部注入,走 m_vision_provider(和子代理、生图分开);
+    // 捕获 this 的理由同 spawn_subagent
     m_tools["recognize_image"] = Entry{
         "读取本地图片并按要求调用视觉模型处理,返回图片识别结果",
         R"({"type":"object","properties":{"path":{"type":"string","description":"本地图片文件路径"},"requirement":{"type":"string","description":"图片处理要求,例如描述图片内容或识别其中的文字"}},"required":["path","requirement"]})",
         [this](const std::string& argument)
-        { return ImageTool::recognize_image(argument, m_client_provider); },
+        { return ImageTool::recognize_image(argument, m_vision_provider); },
+    };
+
+    // 生图和识图都是"单轮多模态、用完即弃",区别只是一个进图出文、一个进文出图。
+    // 生成结果直接落盘,图片数据不进上下文,上下文里只留 out_path
+    m_tools["generate_image"] = Entry{
+        "调用文生图模型按文字描述生成图片并保存到本地。生成的是整张图,不是透明背景的"
+        "精灵图;要透明背景请再调 image_remove_bg。out_path 的扩展名决定输出格式",
+        R"({"type":"object","properties":{"prompt":{"type":"string","description":"图片描述,越具体越好:主体、动作、视角、风格、配色、构图"},"out_path":{"type":"string","description":"保存路径,扩展名决定格式,只能是 png / jpg / jpeg / webp"},"size":{"type":"string","description":"尺寸,形如 1024x1024 或 1536x1024。省略则用服务端默认"},"background":{"type":"string","description":"背景,transparent 或 opaque。省略则用服务端默认"}},"required":["prompt","out_path"]})",
+        [this](const std::string& argument)
+        { return ImageTool::generate_image(argument, m_image_gen_provider); },
     };
 
     // ---------- 图像编辑 ----------
@@ -172,13 +183,13 @@ Tools::Tools() : m_tools()
         IO::tool_edit_file,
     };
 
-    // 捕获 this 是为了取 m_client_provider;Tools 是单例且禁了拷贝/移动,
+    // 捕获 this 是为了取 m_subagent_provider;Tools 是单例且禁了拷贝/移动,
     // 实例地址永远不变,不存在悬垂
     m_tools["spawn_subagent"] = Entry{
         "启动一个子代理独立完成一项子任务,阻塞等待它跑完后返回结果文本。"
         "子代理看不到当前对话,任务描述必须自包含(背景、要求、期望产出)",
         R"({"type":"object","properties":{"task":{"type":"string","description":"交给子代理的完整任务描述,需包含足够上下文和明确的期望产出"}},"required":["task"]})",
-        [this](const std::string& argument) { return run_subagent(argument, m_client_provider); },
+        [this](const std::string& argument) { return run_subagent(argument, m_subagent_provider); },
     };
 
     // 导出一份协议无关的工具声明，给适配层直接用.
@@ -188,9 +199,19 @@ Tools::Tools() : m_tools()
     }
 }
 
-void Tools::set_client_provider(std::function<LLMClient()> provider)
+void Tools::set_subagent_provider(std::function<LLMClient()> provider)
 {
-    m_client_provider = std::move(provider);
+    m_subagent_provider = std::move(provider);
+}
+
+void Tools::set_vision_provider(std::function<LLMClient()> provider)
+{
+    m_vision_provider = std::move(provider);
+}
+
+void Tools::set_image_gen_provider(std::function<LLMClient()> provider)
+{
+    m_image_gen_provider = std::move(provider);
 }
 
 std::string Tools::execute(const std::string& name, const std::string& argument)
