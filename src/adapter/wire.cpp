@@ -68,6 +68,13 @@ Err classify(long status)
     return Err::BadResponse;
 }
 
+// 下载图片的字节上限。1024x1024 的 png 一般 1-3MB，4096 级别的也到不了这个数。
+// 有上限才能防住"服务端给了个坏地址，回来一堆垃圾把内存吃光"
+constexpr std::size_t kMaxDownloadBytes = 32 * 1024 * 1024;
+
+// 有些 CDN 对没有 UA 的请求直接 403
+constexpr const char* kDownloadUserAgent = "spriteAgent/1.0";
+
 }  // namespace
 
 Wire::Wire(LLMConfig cfg, WireInfo info) : m_cfg(std::move(cfg)), m_info(std::move(info))
@@ -133,6 +140,44 @@ Result<json> Wire::post_json(const std::string& suffix, const json& body) const
 
     Result<json> out;
     out.value = std::move(resp);
+    return out;
+}
+
+Result<std::string> Wire::get_bytes(const std::string& url) const
+{
+    if (url.empty())
+        return make_error<std::string>(Err::BadResponse, "图片地址为空");
+
+    std::string abs = url;
+    http::Request hreq;
+    hreq.url = std::move(abs);
+    // 只带 UA。绝对不能带 Authorization —— 这个地址大概率在第三方域名上，
+    // 而 curl 跟随 302 时会把自定义头原样转发给新主机
+    hreq.headers = {{"User-Agent", kDownloadUserAgent}};
+    hreq.read_timeout_sec = m_info.read_timeout_sec;
+    hreq.max_bytes = kMaxDownloadBytes;
+
+    http::Response hres = http::get(hreq);
+    if (!hres.ok)
+    {
+        std::cerr << "[图片下载失败] " << hres.error << " (curl=" << hres.curl_code
+                  << ") 耗时=" << hres.cost_ms << "ms 已收=" << hres.body.size() << "B"
+                  << " 地址=" << hreq.url << "\n";
+        return make_error<std::string>(Err::Transport, hres.error);
+    }
+
+    if (hres.status != 200)
+    {
+        std::cerr << "[图片下载 HTTP " << hres.status << "] 地址=" << hreq.url << "\n";
+        // 错误体多半是一大段 HTML，截断后再往上传
+        return make_error<std::string>(classify(hres.status), clip(hres.body, 500));
+    }
+
+    if (hres.body.empty())
+        return make_error<std::string>(Err::BadResponse, "下载到的内容为空");
+
+    Result<std::string> out;
+    out.value = std::move(hres.body);
     return out;
 }
 

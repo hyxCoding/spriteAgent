@@ -29,6 +29,8 @@ struct RecvCtx
     std::chrono::steady_clock::time_point t0;
     long long* first_byte_ms;
     std::string* body;
+    std::size_t max_bytes;  // 0 表示不限
+    bool too_large;
 };
 
 // 每收到一段就记首字节时刻并追加到 body。
@@ -37,6 +39,15 @@ size_t on_recv(char* ptr, size_t size, size_t nmemb, void* userdata)
 {
     auto* ctx = static_cast<RecvCtx*>(userdata);
     const size_t bytes = size * nmemb;
+
+    // 超上限返回 0:curl 会当成写失败中止传输,后面的字节一个都不收。
+    // 这里不抛也不 return 部分长度,避免"收了一半还以为成功"
+    if (ctx->max_bytes != 0 && ctx->body->size() + bytes > ctx->max_bytes)
+    {
+        ctx->too_large = true;
+        return 0;
+    }
+
     if (*ctx->first_byte_ms < 0)
     {
         *ctx->first_byte_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -84,12 +95,14 @@ CURLcode load_windows_ca(CURL* /*curl*/, void* ssl_ctx, void* /*userptr*/)
 
 }  // namespace
 
-namespace http
+namespace
 {
 
-Response post(const Request& req)
+// post / get 的公共实现。两者只在"设什么方法"和几个 GET 专属选项上不同,
+// 传输、超时、证书、错误处理全部共用,不给 GET 再抄一份
+http::Response perform(const http::Request& req, bool use_post)
 {
-    Response res;
+    http::Response res;
     const auto t0 = std::chrono::steady_clock::now();
 
     // 下面有多个返回点,用 unique_ptr 管,避免漏 cleanup
@@ -125,21 +138,37 @@ Response post(const Request& req)
 
     // curl 对超过 1024 字节的 POST 会自动加 "Expect: 100-continue" 并等最多 1 秒,
     // 不少网关/WAF 处理不当会直接断连。空值头是 curl 官方的禁用写法:整条不发。
-    if (!append("Expect:"))
+    // GET 没有请求体,不存在这个问题,不加
+    if (use_post && !append("Expect:"))
     {
         curl_slist_free_all(headers);
         res.error = "构造请求头失败";
         return res;
     }
 
-    res.body.reserve(64 * 1024);
-    RecvCtx ctx{t0, &res.first_byte_ms, &res.body};
+    // 下载图片体积大,按 256KB 预留省掉多次扩容。POST 的 JSON 体一般远小于此,
+    // 多占这点内存无所谓,不值得为此再写一个分支
+    res.body.reserve(256 * 1024);
+    RecvCtx ctx{t0, &res.first_byte_ms, &res.body, req.max_bytes, false};
 
     curl_easy_setopt(c, CURLOPT_URL, req.url.c_str());
-    curl_easy_setopt(c, CURLOPT_POST, 1L);
-    curl_easy_setopt(c, CURLOPT_POSTFIELDS, req.body.c_str());
-    // 显式给长度:默认按 strlen 算,省一次 strlen,也避免以后换二进制体时踩坑
-    curl_easy_setopt(c, CURLOPT_POSTFIELDSIZE, static_cast<long>(req.body.size()));
+
+    if (use_post)
+    {
+        curl_easy_setopt(c, CURLOPT_POST, 1L);
+        curl_easy_setopt(c, CURLOPT_POSTFIELDS, req.body.c_str());
+        // 显式给长度:默认按 strlen 算,省一次 strlen,也避免以后换二进制体时踩坑
+        curl_easy_setopt(c, CURLOPT_POSTFIELDSIZE, static_cast<long>(req.body.size()));
+    }
+    else
+    {
+        curl_easy_setopt(c, CURLOPT_HTTPGET, 1L);
+        // 图片地址经常 302 到 CDN,不跟随只能拿到一个空 body 和状态码 302
+        curl_easy_setopt(c, CURLOPT_FOLLOWLOCATION, 1L);
+        curl_easy_setopt(c, CURLOPT_MAXREDIRS, 5L);
+        // 空串 = 接受 curl 支持的所有编码并自动解压,有些 CDN 默认 gzip
+        curl_easy_setopt(c, CURLOPT_ACCEPT_ENCODING, "");
+    }
     curl_easy_setopt(c, CURLOPT_HTTPHEADER, headers);
     curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, on_recv);
     curl_easy_setopt(c, CURLOPT_WRITEDATA, &ctx);
@@ -163,6 +192,13 @@ Response post(const Request& req)
     curl_slist_free_all(headers);
 
     res.curl_code = static_cast<int>(code);
+    // 超上限时 curl 报的是 CURLE_WRITE_ERROR,但真正原因是我们主动中止。
+    // 必须先判这个,否则调用方只会看到一句没有信息量的 "Failed writing received data"
+    if (ctx.too_large)
+    {
+        res.error = "响应体超过 " + std::to_string(req.max_bytes) + " 字节上限,已中止下载";
+        return res;
+    }
     if (code != CURLE_OK)
     {
         res.error = curl_easy_strerror(code);
@@ -172,6 +208,22 @@ Response post(const Request& req)
     curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &res.status);
     res.ok = true;
     return res;
+}
+
+}  // namespace
+
+namespace http
+{
+
+Response post(const Request& req)
+{
+    return perform(req, /*use_post=*/true);
+}
+
+// 下载用。body 字段忽略,其余同 post
+Response get(const Request& req)
+{
+    return perform(req, /*use_post=*/false);
 }
 
 }  // namespace http

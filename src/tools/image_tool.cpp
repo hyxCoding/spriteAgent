@@ -469,8 +469,8 @@ std::string ImageTool::generate_image(const std::string& argument,
         return "错误:生图响应里没有图片";
     }
 
-    // 三种来源里只有 Url 需要额外下载,而传输层目前只有 POST,所以那种只能报错。
-    // Base64 是 OpenAI 现在的实际形态,Bytes 是留给以后其它协议直接吐二进制的
+    // 适配层负责把 URL 下载成字节,所以正常只会见到 Base64 / Bytes 两种。
+    // Url 这条留着兜底:以后加新协议时忘了下载,这里能给出明确原因,而不是写出乱码文件
     const adapter::ImageBlob& blob = res.value.images.front();
     std::string bytes;
     if (blob.kind == adapter::ImageBlob::Kind::Base64)
@@ -486,7 +486,19 @@ std::string ImageTool::generate_image(const std::string& argument,
     }
     else
     {
-        return "错误:服务端返回的是图片 URL 而不是内联数据,当前没有下载能力: " + blob.data;
+        return "错误:生图响应里是图片 URL 而不是字节(适配层没有下载): " + blob.data;
+    }
+
+    // 服务端不一定听 output_format。落盘前按文件头核对一次,扩展名和内容对不上就拒绝 ——
+    // 否则会写出一个扩展名骗人的文件,后面每个工具都按错误的解码器去读
+    const std::string expect_ext = (format == "jpeg") ? "jpg" : format;
+    const std::string real_ext = adapter::sniff_image_ext(bytes);
+    if (real_ext.empty())
+        return "错误:生图响应不是可识别的图片(png / jpg / webp)";
+    if (real_ext != expect_ext)
+    {
+        return "错误:out_path 的扩展名是 ." + ext + ",但服务端返回的是 " + real_ext
+               + " 图片,请换一个扩展名后重试";
     }
 
     std::string e;

@@ -110,7 +110,8 @@ struct VisionRequest
 
 // ---------- 图片生成 ----------
 // 三种来源：base64 内联(gpt-image-1 / Gemini)、裸字节、远程 URL(dall-e-3)。
-// URL 需要 GET 下载，传输层目前只有 POST，所以现在只会产出前两种
+// Url 只是协议实现内部的中间状态：谁产出的谁负责用 Wire::get_bytes 下载成 Bytes，
+// 不该交给上层 —— 上层只该看到"能直接落盘的字节"，不用关心协议差异
 struct ImageBlob
 {
     enum class Kind

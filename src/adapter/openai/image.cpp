@@ -27,8 +27,8 @@ public:
         if (req.prompt.empty())
             return make_error<ImageGenResponse>(Err::BadResponse, "prompt 不能为空");
 
-        // 统一要 base64 返回。dall-e-3 默认给 URL，那条路要 http::get 去下载，
-        // 传输层现在只有 POST，所以这里强制 b64_json
+        // 优先要 base64 内联，省掉一次下载往返。但有些模型/网关不理这个字段，
+        // 照样返回 url（dall-e-3 的默认形态），所以下面两种都认，url 由适配层自己下载
         json body = {
             {"model", m_wire.cfg().model},
             {"prompt", req.prompt},
@@ -71,13 +71,24 @@ public:
             }
             else if (item.contains("url") && item["url"].is_string())
             {
-                // 上层拿到 Url 需要自己下载；现在没有 GET 能力，只能提示
+                // 下载在这一层做掉，上层永远只看到图片字节，不用关心协议差异。
+                // 下载失败直接算整体失败：只返回一半结果，调用方还得自己判断哪个能用
+                const std::string url = item["url"].get<std::string>();
+                if (url.empty())
+                    continue;
+
+                auto data = m_wire.get_bytes(url);
+                if (!data)
+                {
+                    return make_error<ImageGenResponse>(data.err,
+                                                        "图片下载失败: " + data.detail);
+                }
+
                 ImageBlob blob;
-                blob.kind = ImageBlob::Kind::Url;
-                blob.data = item["url"].get<std::string>();
+                blob.kind = ImageBlob::Kind::Bytes;
+                blob.data = std::move(data.value);
                 blob.mime = mime;
-                if (!blob.data.empty())
-                    out.images.push_back(std::move(blob));
+                out.images.push_back(std::move(blob));
             }
         }
 

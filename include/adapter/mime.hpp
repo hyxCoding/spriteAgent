@@ -11,6 +11,11 @@ namespace adapter
 // 按扩展名猜 mime，猜不到返回 application/octet-stream
 std::string mime_from_path(const std::string& path);
 
+// 反过来：按文件头几个字节判断真实格式，返回 "png" / "jpg" / "webp"，认不出返回空串。
+// 生图接口不一定听 output_format，落盘前用它核对扩展名，
+// 否则会写出一个扩展名和内容对不上的文件，后面所有工具都按错解码器读
+std::string sniff_image_ext(const std::string& bytes);
+
 // 拼成 "data:image/png;base64,xxxx"。vision 请求的 image_url.url 要这个形状
 std::string make_data_url(const std::string& mime, const std::string& base64);
 

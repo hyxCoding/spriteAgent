@@ -1,10 +1,11 @@
 #pragma once
 
+#include <cstddef>
 #include <string>
 #include <utility>
 #include <vector>
 
-// 一次 HTTP POST 的入参和结果。
+// 一次 HTTP 请求的入参和结果。
 // curl 的类型(CURL*、curl_slist、CURLcode)不出现在这里 —— 换传输实现只动 .cpp。
 namespace http
 {
@@ -13,8 +14,11 @@ struct Request
 {
     std::string url;
     std::vector<std::pair<std::string, std::string>> headers;  // 名字: 值
-    std::string body;
+    std::string body;                                          // 只有 post 用
     long read_timeout_sec = 210;  // 连续这么多秒平均速度低于 1 B/s 就判超时
+    // 响应体字节上限,超了直接中止传输。0 表示不限。
+    // 下载远程图片这种"URL 由服务端给"的场景必须设,否则一个坏地址能把内存吃光
+    std::size_t max_bytes = 0;
 };
 
 struct Response
@@ -30,5 +34,9 @@ struct Response
 
 // 发一次 POST。传输失败返回 ok=false,不抛异常。
 Response post(const Request& req);
+
+// 发一次 GET(自动跟随 302,自动解压)。body 字段被忽略。
+// 传输失败返回 ok=false,不抛异常。响应体可能是二进制,按字节收
+Response get(const Request& req);
 
 }  // namespace http
