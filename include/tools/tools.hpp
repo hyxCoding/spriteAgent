@@ -34,7 +34,10 @@ class Tools
     void set_vision_provider(std::function<LLMClient()> provider);
     void set_image_gen_provider(std::function<LLMClient()> provider);
 
-    const std::vector<ToolInfo>& get_tool_info() const { return m_tools_info; }
+    const std::vector<ToolInfo>& get_tool_info() const
+    {
+        return m_tools_info;
+    }
 
    private:
     Tools();

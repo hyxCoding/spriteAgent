@@ -29,8 +29,7 @@ std::string recognize_image(const std::string& argument,
 // provider 同样是调用方注入,生图模型不一定和主代理、视觉模型是同一个。
 // 输出格式由 out_path 的扩展名决定(png/jpg/jpeg/webp),扩展名不对直接报错。
 // 返回一句落盘结果(路径、文件大小、尺寸);失败返回以 "错误:" 开头的说明文本
-std::string generate_image(const std::string& argument,
-                           const std::function<LLMClient()>& provider);
+std::string generate_image(const std::string& argument, const std::function<LLMClient()>& provider);
 
 // ---------- 图像编辑 ----------
 

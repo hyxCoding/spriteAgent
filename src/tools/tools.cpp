@@ -193,7 +193,7 @@ Tools::Tools() : m_tools()
     };
 
     // 导出一份协议无关的工具声明，给适配层直接用.
-    for(const auto& kv : m_tools)
+    for (const auto& kv : m_tools)
     {
         m_tools_info.push_back(ToolInfo{kv.first, kv.second.description, kv.second.parameters});
     }
@@ -223,4 +223,3 @@ std::string Tools::execute(const std::string& name, const std::string& argument)
     }
     return "错误:找不到工具 " + name;
 }
-

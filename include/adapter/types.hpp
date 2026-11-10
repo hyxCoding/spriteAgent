@@ -90,7 +90,7 @@ struct ChatRequest
 
 struct ChatResponse
 {
-    msg::Message message;       // 已归一化成内部类型，纯文本 + tool_calls
+    msg::Message message;  // 已归一化成内部类型，纯文本 + tool_calls
     Usage usage;
     std::string finish_reason;  // 各协议原样透传，不翻译成枚举
 };

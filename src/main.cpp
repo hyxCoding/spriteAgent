@@ -41,13 +41,11 @@ int main()
     // 绘图模型常常和对话模型不是同一个),把对应的那行换成自己的配置即可
     Tools::instance().set_subagent_provider([&agent]() { return agent.current_client(); });
     Tools::instance().set_vision_provider([&agent]() { return agent.current_client(); });
-    Tools::instance().set_image_gen_provider([&agent]() { return agent.clients()[4]; });//测试
+    Tools::instance().set_image_gen_provider([&agent]() { return agent.clients()[4]; });  // 测试
 
     // 模型名只显示最后一段;每轮现取,切换后自动生效
     auto current_name = [&agent]() -> std::string
-    {
-        return str::after_last_slash(agent.current_client().config.model);
-    };
+    { return str::after_last_slash(agent.current_client().config.model); };
 
     std::cout << "下面由 " << current_name() << " 为你解决问题\n";
 

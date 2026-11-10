@@ -130,6 +130,14 @@ add_subdirectory("${CURL_ROOT}"
                  "${CMAKE_BINARY_DIR}/_deps/curl"
                  EXCLUDE_FROM_ALL)
 
+# BUILD_SHARED_LIBS 是全局开关,会一直影响后面所有不带类型的 add_library。
+# 上面为了 curl 打开它,这里必须收回去:下面还要 add_subdirectory(googletest),
+# gtest 的 cxx_library 用的就是 add_library(gtest <源文件>) —— 不收回的话
+# gtest / gtest_main 会被编成 DLL,而 gtest 把产物目录写死成
+# ${CMAKE_BINARY_DIR}/bin,和 exe 所在的 ${CMAKE_RUNTIME_OUTPUT_DIRECTORY} 不是同一层,
+# 运行时找不到 gtest_main.dll 直接 0xc0000135。curl 的目标已经建好了,改回去不影响它。
+set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
+
 # libcurl_shared 自带 INTERFACE_INCLUDE_DIRECTORIES 指向 curl 的 include 目录,
 # 所以 <curl/curl.h> 不用再手写 include 路径。
 # PRIVATE:只有 llm_client.cpp 用到,不需要传播给可执行文件和测试。

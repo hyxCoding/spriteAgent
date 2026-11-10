@@ -12,7 +12,7 @@ namespace adapter
 
 class IChat
 {
-public:
+   public:
     virtual ~IChat() = default;
 
     // 多轮文本对话。messages 是上下文，里面只有纯文本
@@ -24,9 +24,10 @@ public:
 
 class IImageGen
 {
-public:
+   public:
     virtual ~IImageGen() = default;
-    virtual Result<ImageGenResponse> generate(const ImageGenRequest& req, adapter::ImageBlob::Kind kind) = 0;
+    virtual Result<ImageGenResponse> generate(const ImageGenRequest& req,
+                                              adapter::ImageBlob::Kind kind) = 0;
 };
 
 }  // namespace adapter

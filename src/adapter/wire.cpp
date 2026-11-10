@@ -116,8 +116,8 @@ Result<json> Wire::post_json(const std::string& suffix, const json& body) const
     {
         std::cerr << "[HTTP " << hres.status << "] 耗时=" << hres.cost_ms
                   << "ms 首字节=" << hres.first_byte_ms << "ms 已收=" << hres.body.size()
-                  << "B 请求体=" << hreq.body.size() << "B 模型=" << m_cfg.model << " "
-                  << hres.body << "\n";
+                  << "B 请求体=" << hreq.body.size() << "B 模型=" << m_cfg.model << " " << hres.body
+                  << "\n";
         return make_error<json>(classify(hres.status), clip(hres.body, 2000));
     }
 

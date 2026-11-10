@@ -39,7 +39,7 @@ struct WireInfo
 
 class Wire
 {
-public:
+   public:
     Wire(LLMConfig cfg, WireInfo info);
 
     // 一次做完：拼 URL、加鉴权、发请求、诊断日志、状态码分类、JSON 解析、错误体探测。
@@ -61,7 +61,7 @@ public:
         return m_info;
     }
 
-private:
+   private:
     LLMConfig m_cfg;
     WireInfo m_info;
 };

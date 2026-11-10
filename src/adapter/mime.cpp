@@ -72,8 +72,7 @@ std::string sniff_image_ext(const std::string& bytes)
         return "jpg";
 
     // WEBP: "RIFF" + 4 字节长度 + "WEBP"
-    if (bytes.size() >= 12 && bytes.compare(0, 4, "RIFF") == 0
-        && bytes.compare(8, 4, "WEBP") == 0)
+    if (bytes.size() >= 12 && bytes.compare(0, 4, "RIFF") == 0 && bytes.compare(8, 4, "WEBP") == 0)
         return "webp";
 
     return std::string();

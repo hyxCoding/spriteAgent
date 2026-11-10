@@ -17,28 +17,29 @@ namespace
 
 class OpenAIImageGen final : public IImageGen
 {
-public:
+   public:
     explicit OpenAIImageGen(const LLMConfig& cfg) : m_wire(cfg, WireInfo{})
     {
     }
 
-    Result<ImageGenResponse> generate(const ImageGenRequest& req, adapter::ImageBlob::Kind kind) override
+    Result<ImageGenResponse> generate(const ImageGenRequest& req,
+                                      adapter::ImageBlob::Kind kind) override
     {
         if (req.prompt.empty())
             return make_error<ImageGenResponse>(Err::BadResponse, "prompt 不能为空");
 
         std::string return_kind;
-        switch(kind)
+        switch (kind)
         {
-            case adapter::ImageBlob::Kind::Base64:
-                return_kind = "b64_json";
-                break;
-            case adapter::ImageBlob::Kind::Url:
-                return_kind = "url";
-                break;
-            case adapter::ImageBlob::Kind::Bytes: // openai 接口没有 bytes 选项
-            default:
-                return make_error<ImageGenResponse>(Err::BadResponse, "不支持的图片返回类型");
+        case adapter::ImageBlob::Kind::Base64:
+            return_kind = "b64_json";
+            break;
+        case adapter::ImageBlob::Kind::Url:
+            return_kind = "url";
+            break;
+        case adapter::ImageBlob::Kind::Bytes:  // openai 接口没有 bytes 选项
+        default:
+            return make_error<ImageGenResponse>(Err::BadResponse, "不支持的图片返回类型");
         }
 
         json body = {
@@ -92,8 +93,7 @@ public:
                 auto data = m_wire.get_bytes(url);
                 if (!data)
                 {
-                    return make_error<ImageGenResponse>(data.err,
-                                                        "图片下载失败: " + data.detail);
+                    return make_error<ImageGenResponse>(data.err, "图片下载失败: " + data.detail);
                 }
 
                 ImageBlob blob;
@@ -113,7 +113,7 @@ public:
         return res_out;
     }
 
-private:
+   private:
     Wire m_wire;
 };
 

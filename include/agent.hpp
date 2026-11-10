@@ -69,7 +69,10 @@ class Agent
 
     std::vector<std::string> client_names() const;
 
-    const std::vector<LLMClient>& clients() const { return m_clients; }
+    const std::vector<LLMClient>& clients() const
+    {
+        return m_clients;
+    }
 
    private:
     // 上下文压缩:system 保留,按「轮次 / 工具调用次数 / 全压」三种策略挑一种,

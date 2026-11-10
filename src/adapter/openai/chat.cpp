@@ -16,7 +16,7 @@ namespace
 
 class OpenAIChat final : public IChat
 {
-public:
+   public:
     explicit OpenAIChat(const LLMConfig& cfg) : m_wire(cfg, WireInfo{})
     {
     }
@@ -83,7 +83,7 @@ public:
         return decode_chat_response(res.value);
     }
 
-private:
+   private:
     Wire m_wire;
 };
 

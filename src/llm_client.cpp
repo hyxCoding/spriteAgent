@@ -2,8 +2,8 @@
 
 #include <cstddef>
 #include <string>
-#include "str_util.hpp"
 
+#include "str_util.hpp"
 
 namespace
 {
@@ -31,8 +31,8 @@ adapter::Result<adapter::ChatResponse> LLMClient::chat(const adapter::ChatReques
     auto client = adapter::make_chat(config);
     if (!client)
     {
-        return adapter::make_error<adapter::ChatResponse>(
-            adapter::Err::Unsupported, "不支持的协议: " + config.protocol);
+        return adapter::make_error<adapter::ChatResponse>(adapter::Err::Unsupported,
+                                                          "不支持的协议: " + config.protocol);
     }
 
     auto res = client->chat(req);
@@ -52,8 +52,8 @@ adapter::Result<adapter::ChatResponse> LLMClient::vision(const adapter::VisionRe
     auto client = adapter::make_chat(config);
     if (!client)
     {
-        return adapter::make_error<adapter::ChatResponse>(
-            adapter::Err::Unsupported, "不支持的协议: " + config.protocol);
+        return adapter::make_error<adapter::ChatResponse>(adapter::Err::Unsupported,
+                                                          "不支持的协议: " + config.protocol);
     }
 
     // 单轮调用，不读 usage 也不置 needCompaction：图片不进上下文，
@@ -61,8 +61,7 @@ adapter::Result<adapter::ChatResponse> LLMClient::vision(const adapter::VisionRe
     return client->vision(req);
 }
 
-adapter::Result<adapter::ImageGenResponse>
-LLMClient::image_gen(const adapter::ImageGenRequest& req)
+adapter::Result<adapter::ImageGenResponse> LLMClient::image_gen(const adapter::ImageGenRequest& req)
 {
     // 和 vision 不同，这里要的是图片生成能力而不是对话能力：
     // 有的协议(比如 Anthropic)能聊天但没有文生图接口，工厂会返回 nullptr
@@ -75,9 +74,12 @@ LLMClient::image_gen(const adapter::ImageGenRequest& req)
 
     adapter::ImageBlob::Kind kind = adapter::ImageBlob::Kind::Base64;
 
-    if (str::lower(config.image_gen_return_kind) == "url") {
+    if (str::lower(config.image_gen_return_kind) == "url")
+    {
         kind = adapter::ImageBlob::Kind::Url;
-    } else if (str::lower(config.image_gen_return_kind) == "bytes") {
+    }
+    else if (str::lower(config.image_gen_return_kind) == "bytes")
+    {
         kind = adapter::ImageBlob::Kind::Bytes;
     }
 

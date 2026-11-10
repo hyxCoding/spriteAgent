@@ -87,8 +87,8 @@ inline bool get_num(const nlohmann::json& j, const char* key, double& out)
 }
 
 // 可选非负整数。缺字段 / null 用 def;给了但不是非负整数返回 false
-inline bool get_size_opt(const nlohmann::json& j, const char* key, std::size_t def,
-                         std::size_t& out)
+inline bool
+get_size_opt(const nlohmann::json& j, const char* key, std::size_t def, std::size_t& out)
 {
     const auto it = j.find(key);
     if (it == j.end() || it->is_null())

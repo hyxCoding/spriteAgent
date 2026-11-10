@@ -27,8 +27,9 @@ nlohmann::json encode_messages(const std::vector<msg::Message>& msgs);
 
 // 单轮多模态的 user 消息：一段文字 + 一张图，content 写成 part 数组。
 // 只给 vision 用，不进上下文
-nlohmann::json encode_vision_message(const std::string& prompt, const std::string& image_url,
-                           const std::string& detail);
+nlohmann::json encode_vision_message(const std::string& prompt,
+                                     const std::string& image_url,
+                                     const std::string& detail);
 
 // 注册表给的中性工具声明 -> OpenAI 标准 tools 数组(适配就发生在这里)。
 // parameters 解析失败的工具跳过，别把脏数据发出去

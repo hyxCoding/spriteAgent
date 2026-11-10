@@ -515,8 +515,8 @@ std::string ImageTool::generate_image(const std::string& argument,
 
     if (res.value.images.size() > 1)
     {
-        out += "注意:响应里有 " + std::to_string(res.value.images.size())
-               + " 张图,只保存了第一张\n";
+        out +=
+            "注意:响应里有 " + std::to_string(res.value.images.size()) + " 张图,只保存了第一张\n";
     }
 
     if (!out.empty() && out.back() == '\n')

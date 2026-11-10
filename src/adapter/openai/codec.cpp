@@ -231,7 +231,8 @@ json encode_messages(const std::vector<Message>& msgs)
     return arr;
 }
 
-json encode_vision_message(const std::string& prompt, const std::string& image_url,
+json encode_vision_message(const std::string& prompt,
+                           const std::string& image_url,
                            const std::string& detail)
 {
     json img = {{"url", image_url}};
