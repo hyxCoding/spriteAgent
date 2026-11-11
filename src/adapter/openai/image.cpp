@@ -4,6 +4,7 @@
 #include <memory>
 #include <utility>
 
+#include "adapter/mime.hpp"
 #include "adapter/wire.hpp"
 #include "codec.hpp"
 #include "str_util.hpp"
@@ -44,13 +45,32 @@ class OpenAIImageGen final : public IImageGen
             {"prompt", req.prompt},
             {"n", req.n},
             {"response_format", field},
-            {"output_format", "png"},   
+            {"output_format", "png"},
         };
 
         if (!req.size.empty())
             body["size"] = req.size;
         if (!req.background.empty())
             body["background"] = req.background;
+
+        // 图生图:输入图转成 data URL 塞进 image 字段。单图发字符串、多图发数组 ——
+        // 这是兼容层最常见的形状。官方 OpenAI 的图生图走 multipart /images/edits,
+        // 不在这个端点上,所以那种实现当前不支持
+        if (!req.images.empty())
+        {
+            if (req.images.size() == 1)
+            {
+                body["image"] =
+                    make_data_url(req.images.front().mime, base64_encode(req.images.front().data));
+            }
+            else
+            {
+                json images = json::array();
+                for (const auto& img : req.images)
+                    images.push_back(make_data_url(img.mime, base64_encode(img.data)));
+                body["image"] = std::move(images);
+            }
+        }
 
         auto res = m_wire.post_json(m_wire.info().image_suffix, body);
         if (!res)

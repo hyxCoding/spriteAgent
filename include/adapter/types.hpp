@@ -109,6 +109,13 @@ struct VisionRequest
 };
 
 // ---------- 图片生成 ----------
+// 图生图的输入图。
+struct ImageInput
+{
+    std::string data;  // 文件原始字节，不解码
+    std::string mime;  // image/png / image/jpeg / image/webp
+};
+
 // 响应里取哪个字段(base64 内联 / 远程 url)由 LLMConfig::image_gen_return_kind
 // 显式决定，适配层负责把 url 下载成字节。所以这里没有"这是哪种形态"的枚举 ——
 // 上层拿到的永远是一份能直接落盘的字节，不用关心协议差异。
@@ -119,6 +126,8 @@ struct ImageGenRequest
     int n = 1;
     std::string size;        // "1024x1024"，空表示用服务端默认
     std::string background;  // "transparent" 之类，空表示不发
+    // 空 = 文生图；非空 = 图生图，按顺序作为参考图
+    std::vector<ImageInput> images;
 };
 
 struct ImageGenResponse

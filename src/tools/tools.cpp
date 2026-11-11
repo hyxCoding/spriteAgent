@@ -86,9 +86,10 @@ Tools::Tools() : m_tools()
     // 生图和识图都是"单轮多模态、用完即弃",区别只是一个进图出文、一个进文出图。
     // 生成结果直接落盘,图片数据不进上下文,上下文里只留 out_path
     m_tools["generate_image"] = Entry{
-        "调用文生图模型按文字描述生成图片并保存到本地。生成的是整张图,不是透明背景的"
-        "精灵图;要透明背景请再调 image_remove_bg。输出统一为 png,out_path 必须以 .png 结尾",
-        R"({"type":"object","properties":{"prompt":{"type":"string","description":"图片描述,越具体越好:主体、动作、视角、风格、配色、构图"},"out_path":{"type":"string","description":"保存路径,必须以 .png 结尾"},"size":{"type":"string","description":"尺寸,形如 1024x1024 或 1536x1024。省略则用服务端默认"},"background":{"type":"string","description":"背景,transparent 或 opaque。省略则用服务端默认"}},"required":["prompt","out_path"]})",
+        "生成或修改图片并保存到本地。给了 image_paths 就是图生图(按这些图改或参考),"
+        "不给就是纯文生图。生成的是整张图,不是透明背景的精灵图;要透明背景请再调 "
+        "image_remove_bg。输出统一为 png,out_path 必须以 .png 结尾",
+        R"({"type":"object","properties":{"prompt":{"type":"string","description":"图片描述,越具体越好:主体、动作、视角、风格、配色、构图"},"image_paths":{"type":"array","items":{"type":"string"},"description":"输入图路径,最多 3 张,只能是 png/jpg/jpeg/webp。给了就是图生图:在这些图的基础上改,或参考它们的风格与构图;不给就是纯文生图"},"out_path":{"type":"string","description":"保存路径,必须以 .png 结尾"},"size":{"type":"string","description":"尺寸,形如 1024x1024 或 1536x1024。省略则用服务端默认"},"background":{"type":"string","description":"背景,transparent 或 opaque。省略则用服务端默认"}},"required":["prompt","out_path"]})",
         [this](const std::string& argument)
         { return ImageTool::generate_image(argument, m_image_gen_provider); },
     };

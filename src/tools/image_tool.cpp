@@ -325,6 +325,33 @@ bool commit(const Image& img, const std::string& out, std::string& e)
     return promote(tmp, out, e);
 }
 
+// 读整个文件为原始字节。图生图要把原图原样发出去,解码再编码既掉画质又慢
+bool read_binary(const std::string& path, std::string& out, std::string& e)
+{
+    std::ifstream f(encoding::to_path(path), std::ios::binary | std::ios::ate);
+    if (!f)
+    {
+        e = err("无法打开文件: " + path);
+        return false;
+    }
+
+    const std::streamsize size = f.tellg();
+    if (size <= 0)
+    {
+        e = err("文件为空或大小读取失败: " + path);
+        return false;
+    }
+
+    f.seekg(0, std::ios::beg);
+    out.resize(static_cast<std::size_t>(size));
+    if (!f.read(out.data(), size))
+    {
+        e = err("读取文件失败: " + path);
+        return false;
+    }
+    return true;
+}
+
 // 原样写字节。生成的图片是服务端已经编好的 png/jpeg/webp,解码再编码只会掉画质,
 // 所以这里不经过 Image,直接把响应里的字节落盘。落盘顺序和 commit 一致
 bool write_bytes_atomic(const std::string& out, const std::string& bytes, std::string& e)
@@ -464,8 +491,47 @@ std::string ImageTool::generate_image(const std::string& argument,
         return "错误:out_path 的扩展名必须是 .png";
     }
 
+    // 输入图(可选):给了就是图生图。上限 3 张,只认 png/jpg/jpeg/webp ——
+    // 别的格式要先解码再编码才发得出去,不值得,直接让调用方自己转
+    constexpr std::size_t kMaxInputImages = 3;
+    std::vector<adapter::ImageInput> inputs;
+    std::string e;
+
+    const auto paths_it = j.find("image_paths");
+    if (paths_it != j.end() && !paths_it->is_null())
+    {
+        if (!paths_it->is_array())
+            return "错误:image_paths 必须是字符串数组";
+
+        if (paths_it->size() > kMaxInputImages)
+        {
+            return "错误:image_paths 最多 " + std::to_string(kMaxInputImages) + " 张,当前给了 "
+                   + std::to_string(paths_it->size()) + " 张";
+        }
+
+        for (const auto& item : *paths_it)
+        {
+            if (!item.is_string())
+                return "错误:image_paths 里必须全是字符串路径";
+
+            const std::string path = item.get<std::string>();
+            const std::string ext = str::file_ext(path);
+            if (ext != "png" && ext != "jpg" && ext != "jpeg" && ext != "webp")
+            {
+                return "错误:输入图 " + path + " 的格式不支持,只能是 png / jpg / jpeg / webp";
+            }
+
+            adapter::ImageInput input;
+            if (!read_binary(path, input.data, e))
+                return e;
+            input.mime = adapter::mime_from_path(path);
+            inputs.push_back(std::move(input));
+        }
+    }
+
     adapter::ImageGenRequest req;
     req.prompt = prompt;
+    req.images = std::move(inputs);
 
     std::string size;
     if (json_util::get_str_opt(j, "size", size) && !size.empty())
@@ -494,11 +560,12 @@ std::string ImageTool::generate_image(const std::string& argument,
     if (real.empty())
         return "错误:生图响应不是可识别的图片(png / jpg / webp)";
 
-    std::string e;
     if (!write_bytes_atomic(out_path, bytes, e))
         return e;
 
     std::string out = "已生成图片: " + out_path + "\n";
+    if (!req.images.empty())
+        out += "输入图: " + std::to_string(req.images.size()) + " 张\n";
     out += "文件大小: " + human_size(bytes.size()) + "\n";
 
     // 请求的是 png,拿到的却是别的格式:照存,但必须说清楚,

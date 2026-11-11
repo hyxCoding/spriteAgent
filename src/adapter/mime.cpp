@@ -103,4 +103,47 @@ std::optional<std::string> base64_decode(const std::string& s)
     return out;
 }
 
+std::string base64_encode(const std::string& s)
+{
+    static const char* alphabet =
+        "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+    std::string out;
+    out.reserve((s.size() + 2) / 3 * 4);
+
+    std::size_t i = 0;
+    for (; i + 3 <= s.size(); i += 3)
+    {
+        const auto a = static_cast<unsigned char>(s[i]);
+        const auto b = static_cast<unsigned char>(s[i + 1]);
+        const auto c = static_cast<unsigned char>(s[i + 2]);
+
+        out.push_back(alphabet[a >> 2]);
+        out.push_back(alphabet[((a & 0x03) << 4) | (b >> 4)]);
+        out.push_back(alphabet[((b & 0x0F) << 2) | (c >> 6)]);
+        out.push_back(alphabet[c & 0x3F]);
+    }
+
+    // 尾部剩 1 或 2 个字节：补 = 凑满 4 的倍数
+    const std::size_t rest = s.size() - i;
+    if (rest == 1)
+    {
+        const auto a = static_cast<unsigned char>(s[i]);
+        out.push_back(alphabet[a >> 2]);
+        out.push_back(alphabet[(a & 0x03) << 4]);
+        out += "==";
+    }
+    else if (rest == 2)
+    {
+        const auto a = static_cast<unsigned char>(s[i]);
+        const auto b = static_cast<unsigned char>(s[i + 1]);
+        out.push_back(alphabet[a >> 2]);
+        out.push_back(alphabet[((a & 0x03) << 4) | (b >> 4)]);
+        out.push_back(alphabet[(b & 0x0F) << 2]);
+        out.push_back('=');
+    }
+
+    return out;
+}
+
 }  // namespace adapter

@@ -21,4 +21,7 @@ std::string strip_data_url(const std::string& s);
 // 图片生成的响应是 base64，落盘前要用它
 std::optional<std::string> base64_decode(const std::string& s);
 
+// 标准 base64 编码，带 = 填充。图生图要把本地图片拼成 data URL 发出去
+std::string base64_encode(const std::string& s);
+
 }  // namespace adapter
