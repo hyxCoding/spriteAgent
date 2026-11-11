@@ -27,7 +27,6 @@ std::string recognize_image(const std::string& argument,
 // {"prompt":"画面描述","out_path":"保存路径","size"?,"background"?}
 // 和 recognize_image 一样是单轮多模态、用完即弃:图片数据不进上下文,只留 out_path。
 // provider 同样是调用方注入,生图模型不一定和主代理、视觉模型是同一个。
-// 输出格式由 out_path 的扩展名决定(png/jpg/jpeg/webp),扩展名不对直接报错。
 // 返回一句落盘结果(路径、文件大小、尺寸);失败返回以 "错误:" 开头的说明文本
 std::string generate_image(const std::string& argument, const std::function<LLMClient()>& provider);
 

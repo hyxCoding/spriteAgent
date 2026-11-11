@@ -87,8 +87,9 @@ Tools::Tools() : m_tools()
     // 生成结果直接落盘,图片数据不进上下文,上下文里只留 out_path
     m_tools["generate_image"] = Entry{
         "调用文生图模型按文字描述生成图片并保存到本地。生成的是整张图,不是透明背景的"
-        "精灵图;要透明背景请再调 image_remove_bg。out_path 的扩展名决定输出格式",
-        R"({"type":"object","properties":{"prompt":{"type":"string","description":"图片描述,越具体越好:主体、动作、视角、风格、配色、构图"},"out_path":{"type":"string","description":"保存路径,扩展名决定格式,只能是 png / jpg / jpeg / webp"},"size":{"type":"string","description":"尺寸,形如 1024x1024 或 1536x1024。省略则用服务端默认"},"background":{"type":"string","description":"背景,transparent 或 opaque。省略则用服务端默认"}},"required":["prompt","out_path"]})",
+        "精灵图;要透明背景请再调 image_remove_bg。out_path 的扩展名只能是 png / jpg / jpeg / "
+        "webp,配置里指定了输出格式时还必须与之一致",
+        R"({"type":"object","properties":{"prompt":{"type":"string","description":"图片描述,越具体越好:主体、动作、视角、风格、配色、构图"},"out_path":{"type":"string","description":"保存路径。扩展名只能是 png / jpg / jpeg / webp;配置里指定了 image_gen_output_format 时,必须与之一致:png 用 .png,jpeg 用 .jpg 或 .jpeg,webp 用 .webp"},"size":{"type":"string","description":"尺寸,形如 1024x1024 或 1536x1024。省略则用服务端默认"},"background":{"type":"string","description":"背景,transparent 或 opaque。省略则用服务端默认"}},"required":["prompt","out_path"]})",
         [this](const std::string& argument)
         { return ImageTool::generate_image(argument, m_image_gen_provider); },
     };

@@ -426,23 +426,39 @@ std::string ImageTool::generate_image(const std::string& argument,
     if (out_path.empty())
         return "错误:out_path 为空";
 
-    // 输出格式由 out_path 的扩展名决定,和编辑类工具保持一致。
-    // 生图接口只认 png / jpeg / webp,扩展名不在这几个里就直接拒绝 ——
-    // 否则会写出一个扩展名和真实内容对不上的文件,后面每个工具都得跟着猜
-    const std::string ext = str::file_ext(out_path);
-    std::string format;
-    if (ext == "png")
-        format = "png";
-    else if (ext == "jpg" || ext == "jpeg")
-        format = "jpeg";
-    else if (ext == "webp")
-        format = "webp";
-    else
-        return "错误:out_path 的扩展名必须是 png / jpg / jpeg / webp";
-
     if (!provider)
     {
         return "错误:生图模型的客户端未配置";
+    }
+
+    LLMClient client = provider();  // 每次调用现取一份,不跟主代理共用同一个对象
+
+    // 扩展名先归一(jpg 和 jpeg 是同一个格式的两种写法)。生图接口只会产出这几种,
+    // 别的扩展名一律拒绝 —— 否则会写出一个扩展名骗人的文件,后面每个工具都按错误的
+    // 解码器去读,而且图还能打开,极难排查
+    const std::string ext = str::file_ext(out_path);
+    const std::string ext_format = (ext == "jpg" || ext == "jpeg") ? "jpeg" : ext;
+    if (ext_format != "png" && ext_format != "jpeg" && ext_format != "webp")
+    {
+        return "错误:out_path 的扩展名必须是 png / jpg / jpeg / webp";
+    }
+
+    // config 里写了 output_format 就必须与扩展名一致;没写就整个字段都不发,由服务端
+    // 决定格式,这时没有可核对的依据,只做上面那条扩展名白名单检查
+    std::string format;
+    if (client.config.image_gen_output_format)
+    {
+        format = str::lower(*client.config.image_gen_output_format);
+        if (format != "png" && format != "jpeg" && format != "webp")
+        {
+            return "错误:config 里 image_gen_output_format 只能是 png / jpeg / webp,当前: "
+                   + format;
+        }
+        if (format != ext_format)
+        {
+            return "错误:out_path 的扩展名是 ." + ext + ",但 config 里 image_gen_output_format 是 "
+                   + format + ",两者必须一致";
+        }
     }
 
     adapter::ImageGenRequest req;
@@ -457,7 +473,6 @@ std::string ImageTool::generate_image(const std::string& argument,
     if (json_util::get_str_opt(j, "background", background) && !background.empty())
         req.background = background;
 
-    LLMClient client = provider();  // 每次调用现取一份,不跟主代理共用同一个对象
     auto res = client.image_gen(req);
     if (!res)
     {
@@ -469,37 +484,8 @@ std::string ImageTool::generate_image(const std::string& argument,
         return "错误:生图响应里没有图片";
     }
 
-    // 适配层负责把 URL 下载成字节,所以正常只会见到 Base64 / Bytes 两种。
-    // Url 这条留着兜底:以后加新协议时忘了下载,这里能给出明确原因,而不是写出乱码文件
-    const adapter::ImageBlob& blob = res.value.images.front();
-    std::string bytes;
-    if (blob.kind == adapter::ImageBlob::Kind::Base64)
-    {
-        auto decoded = adapter::base64_decode(blob.data);
-        if (!decoded)
-            return "错误:生图响应里的 base64 数据无法解码";
-        bytes = std::move(*decoded);
-    }
-    else if (blob.kind == adapter::ImageBlob::Kind::Bytes)
-    {
-        bytes = blob.data;
-    }
-    else
-    {
-        return "错误:生图响应里是图片 URL 而不是字节(适配层没有下载): " + blob.data;
-    }
-
-    // 服务端不一定听 output_format。落盘前按文件头核对一次,扩展名和内容对不上就拒绝 ——
-    // 否则会写出一个扩展名骗人的文件,后面每个工具都按错误的解码器去读
-    const std::string expect_ext = (format == "jpeg") ? "jpg" : format;
-    const std::string real_ext = adapter::sniff_image_ext(bytes);
-    if (real_ext.empty())
-        return "错误:生图响应不是可识别的图片(png / jpg / webp)";
-    if (real_ext != expect_ext)
-    {
-        return "错误:out_path 的扩展名是 ." + ext + ",但服务端返回的是 " + real_ext
-               + " 图片,请换一个扩展名后重试";
-    }
+    // 适配层已经按配置把 url 下载成字节、或把 base64 解好码,这里拿到的是能直接落盘的内容
+    std::string bytes = std::move(res.value.images.front());
 
     std::string e;
     if (!write_bytes_atomic(out_path, bytes, e))

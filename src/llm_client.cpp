@@ -3,8 +3,6 @@
 #include <cstddef>
 #include <string>
 
-#include "str_util.hpp"
-
 namespace
 {
 
@@ -72,16 +70,6 @@ adapter::Result<adapter::ImageGenResponse> LLMClient::image_gen(const adapter::I
             adapter::Err::Unsupported, "当前协议不支持文生图: " + config.protocol);
     }
 
-    adapter::ImageBlob::Kind kind = adapter::ImageBlob::Kind::Base64;
-
-    if (str::lower(config.image_gen_return_kind) == "url")
-    {
-        kind = adapter::ImageBlob::Kind::Url;
-    }
-    else if (str::lower(config.image_gen_return_kind) == "bytes")
-    {
-        kind = adapter::ImageBlob::Kind::Bytes;
-    }
-
-    return client->generate(req, kind);
+    // 返回形态由 config 决定，而适配器构造时就拿到了同一份配置，不用再传一遍
+    return client->generate(req);
 }

@@ -6,6 +6,7 @@
 
 #include "adapter/wire.hpp"
 #include "codec.hpp"
+#include "str_util.hpp"
 
 using nlohmann::json;
 
@@ -22,32 +23,29 @@ class OpenAIImageGen final : public IImageGen
     {
     }
 
-    Result<ImageGenResponse> generate(const ImageGenRequest& req,
-                                      adapter::ImageBlob::Kind kind) override
+    Result<ImageGenResponse> generate(const ImageGenRequest& req) override
     {
         if (req.prompt.empty())
             return make_error<ImageGenResponse>(Err::BadResponse, "prompt 不能为空");
 
-        std::string return_kind;
-        switch (kind)
+        // 解析方式由配置显式决定,配置写错就在这里明确失败
+        const std::string kind = str::lower(m_wire.cfg().image_gen_return_kind);
+        if (kind != "base64" && kind != "url")
         {
-        case adapter::ImageBlob::Kind::Base64:
-            return_kind = "b64_json";
-            break;
-        case adapter::ImageBlob::Kind::Url:
-            return_kind = "url";
-            break;
-        case adapter::ImageBlob::Kind::Bytes:  // openai 接口没有 bytes 选项
-        default:
-            return make_error<ImageGenResponse>(Err::BadResponse, "不支持的图片返回类型");
+            return make_error<ImageGenResponse>(
+                Err::Unsupported, "image_gen_return_kind 只能是 base64 或 url，当前: " + kind);
         }
+
+        const bool want_url = (kind == "url");
+        const std::string field = want_url ? "url" : "b64_json";
 
         json body = {
             {"model", m_wire.cfg().model},
             {"prompt", req.prompt},
             {"n", req.n},
-            {"response_format", return_kind},
         };
+
+        body["response_format"] = field;
         if (!req.size.empty())
             body["size"] = req.size;
         if (!req.background.empty())
@@ -63,49 +61,38 @@ class OpenAIImageGen final : public IImageGen
         if (!resp.contains("data") || !resp["data"].is_array() || resp["data"].empty())
             return make_error<ImageGenResponse>(Err::BadResponse, "响应缺少 data 数组");
 
-        const std::string mime =
-            req.output_format.empty() ? "image/png" : "image/" + req.output_format;
-
         ImageGenResponse out;
         for (const auto& item : resp["data"])
         {
-            if (!item.is_object())
+            // 只要配置指定的那个字段，另一个出现了也不认 —— 这正是"不做兜底"的含义
+            if (!item.is_object() || !item.contains(field) || !item[field].is_string())
                 continue;
 
-            // 有的实现即使要了 b64_json 也塞了 url，两个都认，优先内联
-            if (item.contains("b64_json") && item["b64_json"].is_string())
-            {
-                ImageBlob blob;
-                blob.kind = ImageBlob::Kind::Base64;
-                blob.data = item["b64_json"].get<std::string>();
-                blob.mime = mime;
-                if (!blob.data.empty())
-                    out.images.push_back(std::move(blob));
-            }
-            else if (item.contains("url") && item["url"].is_string())
-            {
-                // 下载在这一层做掉，上层永远只看到图片字节，不用关心协议差异。
-                // 下载失败直接算整体失败：只返回一半结果，调用方还得自己判断哪个能用
-                const std::string url = item["url"].get<std::string>();
-                if (url.empty())
-                    continue;
+            std::string payload = item[field].get<std::string>();
+            if (payload.empty())
+                continue;
 
-                auto data = m_wire.get_bytes(url);
-                if (!data)
-                {
-                    return make_error<ImageGenResponse>(data.err, "图片下载失败: " + data.detail);
-                }
-
-                ImageBlob blob;
-                blob.kind = ImageBlob::Kind::Bytes;
-                blob.data = std::move(data.value);
-                blob.mime = mime;
-                out.images.push_back(std::move(blob));
+            if (!want_url)
+            {
+                out.images.push_back(std::move(payload));  // base64，上层自己解码
+                continue;
             }
+
+            // 下载在这一层做掉，上层永远只看到图片字节，不用关心协议差异。
+            // 下载失败直接算整体失败：只返回一半结果，调用方还得自己判断哪个能用
+            auto data = m_wire.get_bytes(payload);
+            if (!data)
+                return make_error<ImageGenResponse>(data.err, "图片下载失败: " + data.detail);
+            out.images.push_back(std::move(data.value));
         }
 
         if (out.images.empty())
-            return make_error<ImageGenResponse>(Err::BadResponse, "data 里没有可用图片");
+        {
+            return make_error<ImageGenResponse>(
+                Err::BadResponse,
+                std::string("响应 data 里没有 ") + field
+                    + " 字段，核对 image_gen_return_kind 是否与服务端一致");
+        }
 
         out.usage = decode_usage(resp);
         Result<ImageGenResponse> res_out;

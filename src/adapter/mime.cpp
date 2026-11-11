@@ -54,30 +54,6 @@ std::string mime_from_path(const std::string& path)
     return "application/octet-stream";
 }
 
-std::string sniff_image_ext(const std::string& bytes)
-{
-    // 越界读一律按 0 处理，短到不足 3 字节的输入自然落到"认不出"
-    const auto at = [&bytes](std::size_t i) -> unsigned char
-    {
-        return i < bytes.size() ? static_cast<unsigned char>(bytes[i])
-                                : static_cast<unsigned char>(0);
-    };
-
-    // PNG: 89 50 4E 47 0D 0A 1A 0A
-    if (at(0) == 0x89 && at(1) == 0x50 && at(2) == 0x4E && at(3) == 0x47)
-        return "png";
-
-    // JPEG: FF D8 FF（第四个字节是段标记，不固定）
-    if (at(0) == 0xFF && at(1) == 0xD8 && at(2) == 0xFF)
-        return "jpg";
-
-    // WEBP: "RIFF" + 4 字节长度 + "WEBP"
-    if (bytes.size() >= 12 && bytes.compare(0, 4, "RIFF") == 0 && bytes.compare(8, 4, "WEBP") == 0)
-        return "webp";
-
-    return std::string();
-}
-
 std::string make_data_url(const std::string& mime, const std::string& base64)
 {
     return "data:" + mime + ";base64," + base64;

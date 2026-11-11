@@ -109,34 +109,21 @@ struct VisionRequest
 };
 
 // ---------- 图片生成 ----------
-// 三种来源：base64 内联(gpt-image-1 / Gemini)、裸字节、远程 URL(dall-e-3)。
-// Url 只是协议实现内部的中间状态：谁产出的谁负责用 Wire::get_bytes 下载成 Bytes，
-// 不该交给上层 —— 上层只该看到"能直接落盘的字节"，不用关心协议差异
-struct ImageBlob
-{
-    enum class Kind
-    {
-        Base64,
-        Bytes,
-        Url,
-    } kind = Kind::Bytes;
-
-    std::string data;  // Kind 决定语义
-    std::string mime;
-};
-
+// 响应里取哪个字段(base64 内联 / 远程 url)由 LLMConfig::image_gen_return_kind
+// 显式决定，适配层负责把 url 下载成字节。所以这里没有"这是哪种形态"的枚举 ——
+// 上层拿到的永远是一份能直接落盘的字节，不用关心协议差异
 struct ImageGenRequest
 {
     std::string prompt;
     int n = 1;
     std::string size;           // "1024x1024"，空表示用服务端默认
     std::string background;     // "transparent" 之类，空表示不发
-    std::string output_format;  // "png" / "jpeg" / "webp"，空表示不发
+    std::string output_format;  // "png" / "jpeg" / "webp"；空表示不发，由服务端决定
 };
 
 struct ImageGenResponse
 {
-    std::vector<ImageBlob> images;
+    std::vector<std::string> images;  // 每张图的原始字节，已解码、已下载
     Usage usage;
 };
 
