@@ -43,15 +43,14 @@ class OpenAIImageGen final : public IImageGen
             {"model", m_wire.cfg().model},
             {"prompt", req.prompt},
             {"n", req.n},
+            {"response_format", field},
+            {"output_format", "png"},   
         };
 
-        body["response_format"] = field;
         if (!req.size.empty())
             body["size"] = req.size;
         if (!req.background.empty())
             body["background"] = req.background;
-        if (!req.output_format.empty())
-            body["output_format"] = req.output_format;
 
         auto res = m_wire.post_json(m_wire.info().image_suffix, body);
         if (!res)

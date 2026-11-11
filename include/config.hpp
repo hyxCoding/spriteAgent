@@ -15,9 +15,7 @@ struct LLMConfig
     //   "url"    -> 取 data[].url,由适配层下载成字节
     // 写错值会在发请求前直接报 Unsupported,不会静默按 base64 处理
     std::string image_gen_return_kind = "base64";
-    // 落盘格式,用服务端 output_format 的原生词汇:png / jpeg / webp。
-    // 不填 = 请求里不发这个字段,由服务端决定格式;填了就必须与 out_path 的扩展名
-    std::optional<std::string> image_gen_output_format;
+    // 输出格式固定 png:请求里恒发 output_format=png,落盘也只认 .png,不再可配
 
     bool stream = false;
     int context_length = 128 * 1024;

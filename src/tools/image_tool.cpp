@@ -354,6 +354,31 @@ bool write_bytes_atomic(const std::string& out, const std::string& bytes, std::s
     return promote(tmp, out, e);
 }
 
+// 只认最常见的三种格式。请求里虽然固定写了 output_format=png,但服务端不一定听,
+// 所以落盘前看一眼文件头:不是 png 也照存,只把真实格式报给调用方 ——
+// 否则会写出一个扩展名骗人的文件,后面每个工具都按错误的解码器去读,而图还能打开,
+// 极难排查
+std::string sniff_image_format(const std::string& b)
+{
+    // 越界读一律当 0,短到不足 3 字节的输入自然落到"认不出"
+    const auto at = [&b](std::size_t i) -> unsigned char
+    { return i < b.size() ? static_cast<unsigned char>(b[i]) : 0; };
+
+    // PNG: 89 50 4E 47
+    if (at(0) == 0x89 && at(1) == 'P' && at(2) == 'N' && at(3) == 'G')
+        return "png";
+
+    // JPEG: FF D8 FF(第四个字节是段标记,不固定)
+    if (at(0) == 0xFF && at(1) == 0xD8 && at(2) == 0xFF)
+        return "jpg";
+
+    // WEBP: "RIFF" + 4 字节长度 + "WEBP"
+    if (b.size() >= 12 && b.compare(0, 4, "RIFF") == 0 && b.compare(8, 4, "WEBP") == 0)
+        return "webp";
+
+    return std::string();
+}
+
 }  // namespace
 
 std::string ImageTool::recognize_image(const std::string& argument,
@@ -433,37 +458,14 @@ std::string ImageTool::generate_image(const std::string& argument,
 
     LLMClient client = provider();  // 每次调用现取一份,不跟主代理共用同一个对象
 
-    // 扩展名先归一(jpg 和 jpeg 是同一个格式的两种写法)。生图接口只会产出这几种,
-    // 别的扩展名一律拒绝 —— 否则会写出一个扩展名骗人的文件,后面每个工具都按错误的
-    // 解码器去读,而且图还能打开,极难排查
-    const std::string ext = str::file_ext(out_path);
-    const std::string ext_format = (ext == "jpg" || ext == "jpeg") ? "jpeg" : ext;
-    if (ext_format != "png" && ext_format != "jpeg" && ext_format != "webp")
+    // 生图统一按 png
+    if (str::file_ext(out_path) != "png")
     {
-        return "错误:out_path 的扩展名必须是 png / jpg / jpeg / webp";
-    }
-
-    // config 里写了 output_format 就必须与扩展名一致;没写就整个字段都不发,由服务端
-    // 决定格式,这时没有可核对的依据,只做上面那条扩展名白名单检查
-    std::string format;
-    if (client.config.image_gen_output_format)
-    {
-        format = str::lower(*client.config.image_gen_output_format);
-        if (format != "png" && format != "jpeg" && format != "webp")
-        {
-            return "错误:config 里 image_gen_output_format 只能是 png / jpeg / webp,当前: "
-                   + format;
-        }
-        if (format != ext_format)
-        {
-            return "错误:out_path 的扩展名是 ." + ext + ",但 config 里 image_gen_output_format 是 "
-                   + format + ",两者必须一致";
-        }
+        return "错误:out_path 的扩展名必须是 .png";
     }
 
     adapter::ImageGenRequest req;
     req.prompt = prompt;
-    req.output_format = format;
 
     std::string size;
     if (json_util::get_str_opt(j, "size", size) && !size.empty())
@@ -487,12 +489,24 @@ std::string ImageTool::generate_image(const std::string& argument,
     // 适配层已经按配置把 url 下载成字节、或把 base64 解好码,这里拿到的是能直接落盘的内容
     std::string bytes = std::move(res.value.images.front());
 
+    // 认不出格式就不写盘 —— 那大概率不是图片,存下去只会变成垃圾文件
+    const std::string real = sniff_image_format(bytes);
+    if (real.empty())
+        return "错误:生图响应不是可识别的图片(png / jpg / webp)";
+
     std::string e;
     if (!write_bytes_atomic(out_path, bytes, e))
         return e;
 
     std::string out = "已生成图片: " + out_path + "\n";
     out += "文件大小: " + human_size(bytes.size()) + "\n";
+
+    // 请求的是 png,拿到的却是别的格式:照存,但必须说清楚,
+    if (real != "png")
+    {
+        out += "注意:服务端返回的是 " + real + " 图片,不是请求的 png;已原样写入 .png 文件,"
+               "扩展名与内容不符,后续按扩展名判断格式的地方会出错\n";
+    }
 
     // 顺手读回来报个尺寸。读不出来不算失败 —— 文件已经写好了
     Image img;

@@ -248,10 +248,6 @@ bool Agent::load_config(const std::string& path)
         client.config.image_gen_return_kind =
             c.value("image_gen_return_kind", client.config.image_gen_return_kind);
 
-        // output_format 是"没写就不发这个字段"，不能拿空串当缺省，所以用 optional
-        if (c.contains("image_gen_output_format") && c["image_gen_output_format"].is_string())
-            client.config.image_gen_output_format = c["image_gen_output_format"].get<std::string>();
-
         client.config.stream = c.value("stream", false);
 
         // 这两个是"没写就不发这个字段"，不能拿 0 当缺省，所以用 optional

@@ -24,8 +24,9 @@ std::string recognize_image(const std::string& argument,
                             const std::function<LLMClient()>& provider);
 
 // 工具入口:入参是 JSON 字符串
-// {"prompt":"画面描述","out_path":"保存路径","size"?,"background"?}
+// {"prompt":"画面描述","out_path":"保存路径(.png)","size"?,"background"?}
 // 和 recognize_image 一样是单轮多模态、用完即弃:图片数据不进上下文,只留 out_path。
+// 输出统一为 png;服务端返回别的格式时照原样落盘,并在结果文本里注明。
 // provider 同样是调用方注入,生图模型不一定和主代理、视觉模型是同一个。
 // 返回一句落盘结果(路径、文件大小、尺寸);失败返回以 "错误:" 开头的说明文本
 std::string generate_image(const std::string& argument, const std::function<LLMClient()>& provider);
