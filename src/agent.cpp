@@ -258,10 +258,8 @@ bool Agent::load_config(const std::string& path)
         client.config.context_length = c.value("context_length", 128) * 1024;  // 配置里单位是 K
         client.config.compaction_threshold =
             c.value("compaction_threshold", client.config.compaction_threshold);
-        client.config.protocol = c.value("protocol", std::string("OpenAI"));
+        client.config.protocol = c.value("protocol", client.config.protocol);
 
-        // 生图相关字段：缺省值统一以 config.hpp 里的结构体初始化为准，
-        // 这里只用“已存在的那份”当默认值，不再各写一遍字面量
         client.config.image_gen_return_kind =
             c.value("image_gen_return_kind", client.config.image_gen_return_kind);
 

@@ -8,8 +8,9 @@
 namespace adapter::openai
 {
 
-// 造一个文生图客户端(/images/generations)。
-// 统一要 b64_json 返回，省掉"先拿 URL 再下载"那一步 —— 传输层目前只有 POST
+// 造一个图片生成客户端(OpenAI /images/generations)。
+// 文生图和图生图共用这个端点:带输入图时把 data URL 塞进 image 字段。
+// 响应取 b64_json 还是 url 由 LLMConfig::image_gen_return_kind 决定
 std::shared_ptr<IImageGen> make_image_gen(const LLMConfig& cfg);
 
 }  // namespace adapter::openai

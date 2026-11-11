@@ -171,9 +171,8 @@ Result<std::string> Wire::get_bytes(const std::string& url) const
     if (url.empty())
         return make_error<std::string>(Err::BadResponse, "图片地址为空");
 
-    std::string abs = url;
     http::Request hreq;
-    hreq.url = std::move(abs);
+    hreq.url = url;
     // 只带 UA。绝对不能带 Authorization —— 这个地址大概率在第三方域名上，
     // 而 curl 跟随 302 时会把自定义头原样转发给新主机
     hreq.headers = {{"User-Agent", kDownloadUserAgent}};

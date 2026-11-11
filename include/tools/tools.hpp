@@ -29,7 +29,8 @@ class Tools
     std::string execute(const std::string& name, const std::string& argument);
 
     // ---------- 三个外部注入的客户端来源 ----------
-    // 三个都默认返回 LLMClient{}(config.hpp 里的默认配置)。想让工具跟随主代理的
+    // 三个都默认返回 LLMClient{}(config.hpp 里的默认配置)。想让工具跟随主代理,
+    // 就把它们 set 成 [&agent] { return agent.current_client(); }
     void set_subagent_provider(std::function<LLMClient()> provider);
     void set_vision_provider(std::function<LLMClient()> provider);
     void set_image_gen_provider(std::function<LLMClient()> provider);

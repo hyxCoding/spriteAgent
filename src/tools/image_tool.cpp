@@ -485,7 +485,7 @@ std::string ImageTool::generate_image(const std::string& argument,
 
     LLMClient client = provider();  // 每次调用现取一份,不跟主代理共用同一个对象
 
-    // 生图统一按 png
+    // 生图统一按 png 落盘,所以 out_path 必须是 .png
     if (str::file_ext(out_path) != "png")
     {
         return "错误:out_path 的扩展名必须是 .png";
@@ -569,6 +569,7 @@ std::string ImageTool::generate_image(const std::string& argument,
     out += "文件大小: " + human_size(bytes.size()) + "\n";
 
     // 请求的是 png,拿到的却是别的格式:照存,但必须说清楚,
+    // 否则调用方会按 .png 的假设去用它
     if (real != "png")
     {
         out += "注意:服务端返回的是 " + real + " 图片,不是请求的 png;已原样写入 .png 文件,"
@@ -579,12 +580,6 @@ std::string ImageTool::generate_image(const std::string& argument,
     Image img;
     if (img.load(out_path))
         out += "尺寸: " + size_of(img) + ", 通道: " + std::to_string(img.channels()) + "\n";
-
-    if (res.value.images.size() > 1)
-    {
-        out +=
-            "注意:响应里有 " + std::to_string(res.value.images.size()) + " 张图,只保存了第一张\n";
-    }
 
     if (!out.empty() && out.back() == '\n')
         out.pop_back();

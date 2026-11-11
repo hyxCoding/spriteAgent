@@ -3,8 +3,7 @@
 #include <optional>
 #include <string>
 
-// 图片/音频与线格式之间的小工具：mime 推断、data URL 拼拆、base64 解码。
-// ImageTool 原来那份 mime_from_path 已经删掉换成这里，不要再两边各留一份
+// 图片/音频与线格式之间的小工具：mime 推断、data URL 拼拆、base64 编解码
 namespace adapter
 {
 

@@ -116,7 +116,6 @@ struct ImageInput
 struct ImageGenRequest
 {
     std::string prompt;
-    int n = 1;
     std::string size;        // "1024x1024"，空表示用服务端默认
     std::string background;  // "transparent" 之类，空表示不发
     // 空 = 文生图；非空 = 图生图，按顺序作为参考图

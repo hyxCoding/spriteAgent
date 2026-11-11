@@ -83,7 +83,7 @@ Tools::Tools() : m_tools()
         { return ImageTool::recognize_image(argument, m_vision_provider); },
     };
 
-    // 生图和识图都是"单轮多模态、用完即弃",区别只是一个进图出文、一个进文出图。
+    // 生图和识图都是"单轮多模态、用完即弃",区别只是一个进图出文、一个出图。
     // 生成结果直接落盘,图片数据不进上下文,上下文里只留 out_path
     m_tools["generate_image"] = Entry{
         "生成或修改图片并保存到本地。给了 image_paths 就是图生图(按这些图改或参考),"

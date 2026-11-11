@@ -43,7 +43,6 @@ class OpenAIImageGen final : public IImageGen
         json body = {
             {"model", m_wire.cfg().model},
             {"prompt", req.prompt},
-            {"n", req.n},
             {"response_format", field},
             {"output_format", "png"},
         };
@@ -91,18 +90,25 @@ class OpenAIImageGen final : public IImageGen
             if (payload.empty())
                 continue;
 
-            if (!want_url)
+            if (want_url)
             {
-                out.images.push_back(std::move(payload));  // base64，上层自己解码
+                // 下载在这一层做掉，上层永远只看到图片字节，不用关心协议差异。
+                // 下载失败直接算整体失败：只返回一半结果，调用方还得自己判断哪个能用
+                auto data = m_wire.get_bytes(payload);
+                if (!data)
+                    return make_error<ImageGenResponse>(data.err, "图片下载失败: " + data.detail);
+                out.images.push_back(std::move(data.value));
                 continue;
             }
 
-            // 下载在这一层做掉，上层永远只看到图片字节，不用关心协议差异。
-            // 下载失败直接算整体失败：只返回一半结果，调用方还得自己判断哪个能用
-            auto data = m_wire.get_bytes(payload);
-            if (!data)
-                return make_error<ImageGenResponse>(data.err, "图片下载失败: " + data.detail);
-            out.images.push_back(std::move(data.value));
+            // base64 也在这里解掉:上层只该拿到能直接落盘的字节
+            auto decoded = base64_decode(payload);
+            if (!decoded)
+            {
+                return make_error<ImageGenResponse>(Err::BadResponse,
+                                                    "响应里的 base64 图片无法解码");
+            }
+            out.images.push_back(std::move(*decoded));
         }
 
         if (out.images.empty())
