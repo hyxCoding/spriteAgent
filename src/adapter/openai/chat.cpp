@@ -26,7 +26,7 @@ class OpenAIChat final : public IChat
         if (req.messages == nullptr)
             return make_error<ChatResponse>(Err::BadResponse, "messages 不能为空");
 
-        // 1. 组装标准请求体:{model, messages, stream, tools?, temperature?, max_tokens?}
+        // 1. 组装标准请求体:{model, messages, stream, tools?}
         json body = {
             {"model", m_wire.cfg().model},
             {"messages", encode_messages(*req.messages)},
@@ -36,15 +36,6 @@ class OpenAIChat final : public IChat
         };
         if (req.tools != nullptr && !req.tools->empty())
             body["tools"] = encode_tools(*req.tools);  // 不传工具时干脆不要这个字段
-
-        // 请求级覆盖优先，没填就用配置里的默认值；两边都没有就不发这个字段
-        const auto temperature = req.temperature ? req.temperature : m_wire.cfg().temperature;
-        if (temperature)
-            body["temperature"] = static_cast<double>(*temperature);  // json 存 double
-
-        const auto max_tokens = req.max_tokens ? req.max_tokens : m_wire.cfg().max_tokens;
-        if (max_tokens)
-            body["max_tokens"] = *max_tokens;
 
         // 2. 发请求 + 3. 解析响应
         auto res = m_wire.post_json(m_wire.info().chat_suffix, body);
@@ -67,14 +58,6 @@ class OpenAIChat final : public IChat
              json::array({encode_vision_message(req.prompt, req.image_url, req.detail)})},
             {"stream", m_wire.cfg().stream},
         };
-
-        const auto temperature = req.temperature ? req.temperature : m_wire.cfg().temperature;
-        if (temperature)
-            body["temperature"] = static_cast<double>(*temperature);
-
-        const auto max_tokens = req.max_tokens ? req.max_tokens : m_wire.cfg().max_tokens;
-        if (max_tokens)
-            body["max_tokens"] = *max_tokens;
 
         auto res = m_wire.post_json(m_wire.info().chat_suffix, body);
         if (!res)

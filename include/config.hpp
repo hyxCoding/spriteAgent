@@ -1,5 +1,5 @@
 #pragma once
-#include <optional>
+#include <json.hpp>
 #include <string>
 
 struct LLMConfig
@@ -20,6 +20,10 @@ struct LLMConfig
     bool stream = false;
     int context_length = 128 * 1024;
     float compaction_threshold = 0.9f;
-    std::optional<float> temperature;
-    std::optional<int> max_tokens;  // 单次调用最大输出
+
+    // ---------- 原样并进请求体的可选字段 ----------
+    // temperature / max_tokens / top_p / top_k / enable_thinking / seed ……
+    // 与代码自己生成的字段(model / messages / stream / tools / size …)重名时
+    // 直接报错,不静默覆盖 —— 否则"我设的 model 怎么没生效"这类问题极难查
+    nlohmann::json extra_body = nlohmann::json::object();
 };

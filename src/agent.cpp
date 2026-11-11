@@ -237,6 +237,23 @@ bool Agent::load_config(const std::string& path)
     {
         LLMClient client;
 
+        // 先把整份配置收进容器,再把下面显式消费的字段摘掉 —— 剩下的就是"我们不认识、
+        // 但要原样发出去"的可选字段。它们和必填字段在 config.json 里是同级的,不额外套一层。
+        // 摘漏一个不会静默出错:那个字段会和请求体自带字段重名,被 Wire 的重名检查拦住
+        client.config.extra_body = c;
+        static const char* kConsumed[] = {
+            "base_url",
+            "model",
+            "api_key",
+            "protocol",
+            "context_length",
+            "compaction_threshold",
+            "image_gen_return_kind",
+            "stream",
+        };
+        for (const char* key : kConsumed)
+            client.config.extra_body.erase(key);
+
         // 缺省值以 config.hpp 里的为准，这里只覆盖配置文件里写了的
         client.config.context_length = c.value("context_length", 128) * 1024;  // 配置里单位是 K
         client.config.compaction_threshold =
@@ -249,12 +266,6 @@ bool Agent::load_config(const std::string& path)
             c.value("image_gen_return_kind", client.config.image_gen_return_kind);
 
         client.config.stream = c.value("stream", false);
-
-        // 这两个是"没写就不发这个字段"，不能拿 0 当缺省，所以用 optional
-        if (c.contains("temperature") && c["temperature"].is_number())
-            client.config.temperature = c["temperature"].get<float>();
-        if (c.contains("max_tokens") && c["max_tokens"].is_number_integer())
-            client.config.max_tokens = c["max_tokens"].get<int>();
 
         // 去掉尾部斜杠，免得后面拼出 //chat/completions
         client.config.base_url = str::rstrip(c.value("base_url", std::string()), '/');

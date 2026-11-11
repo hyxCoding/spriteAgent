@@ -83,6 +83,29 @@ Wire::Wire(LLMConfig cfg, WireInfo info) : m_cfg(std::move(cfg)), m_info(std::mo
 
 Result<json> Wire::post_json(const std::string& suffix, const json& body) const
 {
+    // 0. 并入配置里的可选字段。重名直接报错,不静默覆盖 —— 否则配置写了 model 却没
+    // 生效这类问题极难查。空容器是常态,这时不拷贝 body:上下文长的时候深拷贝不便宜
+    json merged;
+    const json* payload = &body;
+    if (!m_cfg.extra_body.is_null() && !m_cfg.extra_body.empty())
+    {
+        if (!m_cfg.extra_body.is_object())
+            return make_error<json>(Err::Unsupported, "config 里 extra_body 必须是 JSON 对象");
+
+        merged = body;
+        for (const auto& item : m_cfg.extra_body.items())
+        {
+            if (merged.contains(item.key()))
+            {
+                return make_error<json>(Err::Unsupported,
+                                        "config 里 extra_body 的 " + item.key()
+                                            + " 与请求体自带字段重名,请改名或删掉");
+            }
+            merged[item.key()] = item.value();
+        }
+        payload = &merged;
+    }
+
     // 1. 组装请求
     http::Request hreq;
     hreq.url = str::rstrip(m_cfg.base_url, '/') + suffix;
@@ -94,7 +117,7 @@ Result<json> Wire::post_json(const std::string& suffix, const json& body) const
         hreq.headers.push_back(h);
     // error_handler_t::replace：非法 UTF-8 换成 U+FFFD 而不是抛异常。
     // 请求体里任何一处编码不合法都不该让进程 abort(输入/文件内容都可能是 GBK)
-    hreq.body = body.dump(-1, ' ', false, json::error_handler_t::replace);
+    hreq.body = payload->dump(-1, ' ', false, json::error_handler_t::replace);
     hreq.read_timeout_sec = m_info.read_timeout_sec;
 
     // 2. 发请求

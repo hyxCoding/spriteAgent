@@ -1,6 +1,5 @@
 #pragma once
 
-#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -82,10 +81,6 @@ struct ChatRequest
 {
     const std::vector<msg::Message>* messages = nullptr;
     const std::vector<ToolSpec>* tools = nullptr;
-
-    // 请求级覆盖。不填就用 LLMConfig 里的默认值；两边都没有就不发这个字段，
-    std::optional<float> temperature;
-    std::optional<int> max_tokens;
 };
 
 struct ChatResponse
@@ -104,8 +99,6 @@ struct VisionRequest
     std::string prompt;     // 要看什么
     std::string image_url;  // data:URL（本地文件）或 http(s) 地址（远程图片）
     std::string detail;     // "auto" / "low" / "high"；空表示不发这个字段
-    std::optional<float> temperature;
-    std::optional<int> max_tokens;
 };
 
 // ---------- 图片生成 ----------
