@@ -126,6 +126,23 @@ set(CURL_BUILD_EVERYTHING OFF CACHE BOOL "" FORCE)
 # 本项目只发一次 POST、不碰 cookie,关掉没有任何影响。
 set(CURL_USE_LIBPSL       OFF CACHE BOOL "" FORCE)
 
+# 关掉 curl 自己的测试。不只是省时间 —— 不关的话 CI 的 cppcheck 会直接挂。
+# curl 的 tests/ 下有 4 个 unity bundle 目标(perf / libtests / units / servers),
+# 每个都只有**一个**源文件,而且是 add_custom_command 用 perl 在构建期才生成的:
+#   add_custom_command(OUTPUT "${BUNDLE}.c" COMMAND perl mk-unity.pl ...)
+#   add_executable(${BUNDLE} EXCLUDE_FROM_ALL "${BUNDLE}.c")
+# 相对路径的 "${BUNDLE}.c" 会被 CMake 算成二进制目录下的生成文件,于是
+# compile_commands.json 里出现 build/lint/_deps/curl/tests/perf/perf.c 这种
+# 「构建完才有」的条目。而 lint job 只 configure 不 build,cppcheck 加载项目时
+# 会逐条 isFile() 校验,缺一个就整体退出(does not exist / failed to load project)。
+# 注意 -i build 救不了:-i 是加载**之后**才过滤文件,-i 到不了那一步。
+#
+# BUILD_TESTING 是 CTest 的约定变量,但本项目不读它(测试开关是自己顶层的
+# BUILD_TESTS + 显式 enable_testing()),googletest 也是无条件 enable_testing(),
+# 所以这里只作用于 curl。curl 侧入口:CMakeLists.txt 的 option(BUILD_TESTING ON)
+# -> CURL_BUILD_TESTING -> if(CURL_BUILD_TESTING) add_subdirectory(tests)。
+set(BUILD_TESTING         OFF CACHE BOOL "" FORCE)
+
 add_subdirectory("${CURL_ROOT}"
                  "${CMAKE_BINARY_DIR}/_deps/curl"
                  EXCLUDE_FROM_ALL)
