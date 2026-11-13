@@ -195,9 +195,16 @@ Tools::Tools() : m_tools()
 
     // 导出一份协议无关的工具声明，给适配层直接用.
     for (const auto& kv : m_tools)
-    {
-        m_tools_info.push_back(ToolInfo{kv.first, kv.second.description, kv.second.parameters});
+    { 
+        if(kv.first != "spawn_subagent") {
+            m_subagent_tools_info.push_back({kv.first, kv.second.description, kv.second.parameters});
+        }
+       
     }
+
+    m_tools_info = m_subagent_tools_info;
+    auto& subagent_entry = m_tools["spawn_subagent"];
+    m_tools_info.push_back({ "spawn_subagent", subagent_entry.description, subagent_entry.parameters });
 }
 
 void Tools::set_subagent_provider(std::function<LLMClient()> provider)

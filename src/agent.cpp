@@ -294,8 +294,10 @@ std::string Agent::run(const std::string& user_input)
     m_msgs.push_back(msg::make_text_message(Role::User, user_input));
 
     // 注册表给的就是协议无关的中性声明，直接引用单例里那份，不拷贝也不转换。
-    // 包成哪种线格式由协议层自己决定
-    const std::vector<ToolInfo>& tool_infos = Tools::instance().get_tool_info();
+    // 包成哪种线格式由协议层自己决定。
+    // 子代理拿的是去掉 spawn_subagent 的那份，避免它再往下套一层
+    const ToolInfos& tool_infos = m_isSubagent ? Tools::instance().get_subagent_tool_info()
+                                               : Tools::instance().get_tool_info();
 
     int cnt = 0;
     while (cnt++ < m_max_turns)

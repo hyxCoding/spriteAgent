@@ -562,7 +562,7 @@ TEST(ShellPolicyTest, CustomRules)
 
 TEST(ToolsSchemaTest, EveryRegisteredToolInfoIsValid)
 {
-    const std::vector<ToolInfo>& tools = Tools::instance().get_tool_info();
+    const ToolInfos& tools = Tools::instance().get_tool_info();
     // 注册表里一共 16 个工具。这里不再断言线格式(type/function 那层壳),
     // 那层壳由协议层拼;只保证交出去的 name/description/parameters 是干净的
     ASSERT_EQ(tools.size(), 16u);

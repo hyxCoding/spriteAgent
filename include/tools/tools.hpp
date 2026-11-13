@@ -5,10 +5,10 @@
 #include <string>
 #include <vector>
 
-#include "adapter/types.hpp"  // ToolInfo 就是适配层的中性工具声明 ToolSpec
+#include "adapter/types.hpp"  // ToolInfos 就是适配层的中性工具声明 ToolSpec 的数组
 #include "llm_client.hpp"     // 子代理要按值造一个 LLMClient,这里需要完整类型
 
-using ToolInfo = adapter::ToolSpec;
+using ToolInfos = std::vector<adapter::ToolSpec>;
 
 class Tools
 {
@@ -35,9 +35,14 @@ class Tools
     void set_vision_provider(std::function<LLMClient()> provider);
     void set_image_gen_provider(std::function<LLMClient()> provider);
 
-    const std::vector<ToolInfo>& get_tool_info() const
+    const ToolInfos& get_tool_info() const
     {
         return m_tools_info;
+    }
+
+    const ToolInfos& get_subagent_tool_info() const
+    {
+        return m_subagent_tools_info;
     }
 
    private:
@@ -53,7 +58,9 @@ class Tools
 
     std::map<std::string, Entry> m_tools;
 
-    std::vector<ToolInfo> m_tools_info;
+    ToolInfos m_tools_info;
+
+    ToolInfos m_subagent_tools_info;  // 给子代理的那份,少了 spawn_subagent
 
     // 三个回调各自的默认来源。任何一个没注入时,对应工具会拿到一份默认配置的客户端
     std::function<LLMClient()> m_subagent_provider = [] { return LLMClient{}; };

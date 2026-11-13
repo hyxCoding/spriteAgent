@@ -66,7 +66,7 @@ struct Usage
 
 // 工具声明。parameters 是 JSON Schema 原文(字符串)，与协议无关；
 // 各协议自己包成 {type:"function",...} / {name,input_schema} / functionDeclarations。
-// Tools::get_tool_info() 返回的就是这个类型的数组(tools.hpp 里以 ToolInfo 别名对外)，
+// Tools::get_tool_info() 返回的就是这个类型的数组(tools.hpp 里以 ToolInfos 别名对外)，
 // Agent 原样交给 ChatRequest::tools，中间不做任何转换
 struct ToolSpec
 {
