@@ -325,6 +325,13 @@ ToolResult Agent::run_subagent(const std::string& argument, ToolContext& ctx)
     sub.add_client(ctx.subagent_client);
     sub.set_tool_depth(ctx.depth + 1);
 
+    // 同步 debuger / reporter / 三个外部模型,让子代理能继续用当前的配置
+    sub.set_debuger(m_debuger);
+    sub.set_reporter(m_reporter);
+    sub.set_subagent_client(ctx.subagent_client);
+    sub.set_vision_client(ctx.vision_client);
+    sub.set_image_gen_client(ctx.image_gen_client);
+
     const std::string result = sub.run(task);  // 阻塞到子代理跑完
     if (result.empty())
     {
