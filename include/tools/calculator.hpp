@@ -2,9 +2,11 @@
 
 #include <string>
 
+#include "tools/tool_result.hpp"
+
 namespace Calculator
 {
 
-std::string add(const std::string& argument);
+ToolResult add(const std::string& argument);
 
 }

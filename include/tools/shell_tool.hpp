@@ -4,6 +4,7 @@
 
 #include "tools/process_runner.hpp"
 #include "tools/shell_policy.hpp"
+#include "tools/tool_result.hpp"
 
 // 组合层:先问策略,再交给 ProcessRunner 执行,最后把结果拼成给模型看的文本
 class ShellTool
@@ -14,8 +15,8 @@ class ShellTool
     ShellTool(ProcessRunner& runner, ShellPolicy policy);
 
     // 入参 JSON:{"cmd":"命令行","timeout_ms":30000}
-    // 返回:合并输出 + 退出码;被拒/失败返回 "错误:..." 文本
-    std::string execute(const std::string& argument) const;
+    // 返回:合并输出 + 退出码;被拒 / 超时返回失败的 Result
+    ToolResult execute(const std::string& argument) const;
 
    private:
     ProcessRunner& m_runner;

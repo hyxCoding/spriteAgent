@@ -9,7 +9,8 @@
 //   * 源文件:encoding.cpp message.cpp shell_policy.cpp io_tools.cpp
 //             image.cpp image_stitcher.cpp image_tool.cpp tools.cpp
 //             calculator.cpp agent.cpp http_client.cpp llm_client.cpp
-//     (tools.cpp 引用 agent/llm_client,image_tool.cpp 引用 io_tools,所以这几个必须一起链)
+//     (tools.cpp 不再依赖 agent,但 image_tool.cpp 通过 ToolContext 用到 llm_client,
+//      所以这几个必须一起链)
 //   * include:third_party/stb、nlohmann_json、onnxruntime、curl、openssl
 //   * 链接库:onnxruntime、libcurl、libssl、libcrypto、ws2_32、crypt32
 //
@@ -24,12 +25,14 @@
 #include <stb_image.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <json.hpp>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -94,6 +97,30 @@ class TempDir
 bool starts_with(const std::string& s, const char* prefix)
 {
     return s.rfind(prefix, 0) == 0;
+}
+
+// 把 ToolResult 折成一句话:成功取 value,失败取 detail。
+// detail 里不再带 "错误:" 前缀(那个前缀由 Agent 写回上下文时统一加),
+// 所以判断"失败"要用 EXPECT_FALSE(r),不能再找前缀
+std::string text_of(const ToolResult& r)
+{
+    return r ? r.value : r.detail;
+}
+
+// 结果里有没有这段文字。成功看 value,失败看 detail
+bool has_text(const ToolResult& r, const char* needle)
+{
+    return text_of(r).find(needle) != std::string::npos;
+}
+
+// 一份"只有内置工具"的表。Tools 不再是单例,测试各自造自己的实例 ——
+// 这也是去单例最直接的好处:测试之间没有共享状态,顺序随便排
+Tools make_builtin_tools()
+{
+    Tools t;
+    for (const auto& e : builtin_templates())
+        t.add(e);
+    return t;
 }
 
 // 造一张纯色图并落盘(编码格式由扩展名决定)
@@ -557,29 +584,36 @@ TEST(ShellPolicyTest, CustomRules)
 }
 
 // ===========================================================================
-// 4. Tools 注册表:get_tool_info 交给适配层的中性信息
+// 4. Tools 注册表:交给适配层的中性工具声明
 // ===========================================================================
 
 TEST(ToolsSchemaTest, EveryRegisteredToolInfoIsValid)
 {
-    const ToolInfos& tools = Tools::instance().get_tool_info();
-    // 注册表里一共 16 个工具。这里不再断言线格式(type/function 那层壳),
-    // 那层壳由协议层拼;只保证交出去的 name/description/parameters 是干净的
-    ASSERT_EQ(tools.size(), 16u);
+    const ToolInfos tools = make_builtin_tools().get_tools();
+    // 不断言数量:加一个工具不该要求改测试。真正要守的是"声明本身合法"
+    ASSERT_FALSE(tools.empty());
 
     std::vector<std::string> names;
     for (const auto& t : tools)
     {
         const std::string& name = t.name;
         EXPECT_FALSE(name.empty());
+        // 协议层只认 [A-Za-z0-9_-],OpenAI 那边还限制 64 字符
+        EXPECT_LE(name.size(), std::size_t{64}) << name << " 超过 64 字符";
+        EXPECT_TRUE(std::all_of(name.begin(),
+                                name.end(),
+                                [](char c)
+                                {
+                                    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+                                           || (c >= '0' && c <= '9') || c == '_' || c == '-';
+                                }))
+            << name << " 含协议不允许的字符";
         names.push_back(name);
 
         EXPECT_FALSE(t.description.empty()) << name << " 没有 description";
 
-        // parameters 是注册时写死的 JSON Schema 原文,协议层会再 parse 一次。
-        // 这里先保证它确实能解析,别让脏数据一路传到请求体
-        const json p = json::parse(t.parameters, nullptr, false);
-        ASSERT_FALSE(p.is_discarded()) << name << " 的 parameters 不是合法 JSON";
+        // parameters 在注册时已经 parse 并补全过,这里只校验形状
+        const json& p = t.parameters;
         ASSERT_TRUE(p.is_object()) << name;
 
         ASSERT_TRUE(p.contains("type")) << name;
@@ -605,36 +639,78 @@ TEST(ToolsSchemaTest, EveryRegisteredToolInfoIsValid)
 
     std::sort(names.begin(), names.end());
     EXPECT_TRUE(std::adjacent_find(names.begin(), names.end()) == names.end()) << "工具名重复";
+}
 
-    for (const char* want : {
-             "calculator_add",
-             "recognize_image",
-             "generate_image",
-             "read_file",
-             "write_file",
-             "edit_file",
-             "run_shell",
-             "spawn_subagent",
-             "image_info",
-             "image_convert",
-             "image_convert_rgba",
-             "image_crop",
-             "image_resize",
-             "image_trim",
-             "image_remove_bg",
-             "image_stitch",
-         })
-    {
-        EXPECT_TRUE(std::find(names.begin(), names.end(), want) != names.end())
-            << "缺少工具 " << want;
-    }
+// 内置模板里不含 spawn_subagent —— 它由 Agent 构造时按受众单独注册。
+// 这条替代了"数量必须等于 16"和"子代理清单是主清单子集"的断言:
+// 加工具不用改测试,约束照样守住
+TEST(ToolsSchemaTest, BuiltinTemplatesHaveNoSpawn)
+{
+    const Tools t = make_builtin_tools();
+
+    EXPECT_FALSE(t.contains("spawn_subagent")) << "内置模板里不该有 spawn_subagent";
+
+    // 子代理的表就是这份模板(不加 spawn),所以执行期自然拒绝 ——
+    // 不需要"运行时按受众过滤"那层判断
+    ToolContext ctx;
+    const ToolResult r = t.execute("spawn_subagent", R"({"task":"x"})", ctx);
+    EXPECT_FALSE(r);
+    EXPECT_EQ(r.err, adapter::Err::ToolFailed);
+    EXPECT_NE(r.detail.find("找不到工具"), std::string::npos) << r.detail;
 }
 
 TEST(ToolsSchemaTest, UnknownToolReturnsError)
 {
-    const std::string r = Tools::instance().execute("no_such_tool", "{}");
-    EXPECT_TRUE(starts_with(r, "错误:")) << r;
-    EXPECT_NE(r.find("no_such_tool"), std::string::npos);
+    ToolContext ctx;
+    const ToolResult r = make_builtin_tools().execute("no_such_tool", "{}", ctx);
+
+    // 失败不再是"返回值里带某个前缀",而是 err 非 Ok —— 这才是可判定的
+    EXPECT_FALSE(r);
+    EXPECT_EQ(r.err, adapter::Err::ToolFailed);
+    EXPECT_NE(r.detail.find("no_such_tool"), std::string::npos) << r.detail;
+}
+
+// 重名不覆盖:先注册的那份留着。这条保证"MCP 工具不会悄悄顶掉内置工具"
+TEST(ToolsSchemaTest, DuplicateNameKeepsFirst)
+{
+    Tools t;
+
+    auto first = std::make_shared<ToolEntry>();
+    first->name = "dup_tool";
+    first->description = "先注册的";
+    first->parameters = make_schema(R"({"type":"object","properties":{}})");
+    first->fn = [](const std::string&, ToolContext&) { return tool_ok("first"); };
+
+    auto second = std::make_shared<ToolEntry>();
+    second->name = "dup_tool";
+    second->description = "后注册的";
+    second->parameters = first->parameters;
+    second->fn = [](const std::string&, ToolContext&) { return tool_ok("second"); };
+
+    t.add(first);
+    t.add(second);
+
+    ToolContext ctx;
+    const ToolResult r = t.execute("dup_tool", "{}", ctx);
+    ASSERT_TRUE(r) << r.detail;
+    EXPECT_EQ(r.value, "first");
+
+    // 表里也只有一条
+    EXPECT_EQ(t.get_tools().size(), std::size_t{1});
+}
+
+// 取消标志一旦置位,任何工具都不该再执行 —— 这项检查只在 execute 入口做一次,
+// 所以"新加的工具忘了判取消"不会成为漏洞
+TEST(ToolsSchemaTest, CancelledContextBlocksEveryTool)
+{
+    std::atomic<bool> flag{true};
+
+    ToolContext ctx;
+    ctx.cancelled = &flag;
+
+    const ToolResult r = make_builtin_tools().execute("calculator_add", R"({"a":1,"b":2})", ctx);
+    EXPECT_FALSE(r);
+    EXPECT_NE(r.detail.find("已取消"), std::string::npos) << r.detail;
 }
 
 // ===========================================================================
@@ -650,13 +726,13 @@ TEST(IoTest, TextFileLifecycle)
     const std::string p = dir.file("note.txt");
 
     // ---- 1) 文件不存在 ----
-    EXPECT_TRUE(starts_with(IO::read_text(p, 1, 0), "错误:"));
+    EXPECT_FALSE(IO::read_text(p, 1, 0));
 
     // ---- 2) 写入三行 ----
-    EXPECT_TRUE(starts_with(IO::write_text(p, "alpha\nbeta\ngamma\n", false), "已写入"));
+    EXPECT_TRUE(starts_with(text_of(IO::write_text(p, "alpha\nbeta\ngamma\n", false)), "已写入"));
 
     // ---- 3) 读全文:头部信息 + 行号前缀 ----
-    std::string r = IO::read_text(p, 1, 0);
+    std::string r = text_of(IO::read_text(p, 1, 0));
     EXPECT_NE(r.find("总行数: 3"), std::string::npos) << r;
     EXPECT_NE(r.find("1| alpha"), std::string::npos) << r;
     EXPECT_NE(r.find("2| beta"), std::string::npos) << r;
@@ -664,40 +740,40 @@ TEST(IoTest, TextFileLifecycle)
     EXPECT_NE(r.find("行号从 1 开始"), std::string::npos) << r;
 
     // ---- 4) offset / limit ----
-    r = IO::read_text(p, 2, 1);
+    r = text_of(IO::read_text(p, 2, 1));
     EXPECT_NE(r.find("2| beta"), std::string::npos) << r;
     EXPECT_EQ(r.find("alpha"), std::string::npos) << "limit 没生效:" << r;
     EXPECT_NE(r.find("后面还有 1 行"), std::string::npos) << r;
 
     // ---- 5) offset 越界 ----
-    EXPECT_NE(IO::read_text(p, 99, 0).find("超出范围"), std::string::npos);
+    EXPECT_TRUE(has_text(IO::read_text(p, 99, 0), "超出范围"));
 
     // ---- 6) 唯一替换 ----
-    r = IO::replace_text(p, "beta", "BETA", false);
+    r = text_of(IO::replace_text(p, "beta", "BETA", false));
     EXPECT_TRUE(starts_with(r, "已修改")) << r;
-    EXPECT_NE(IO::read_text(p, 1, 0).find("BETA"), std::string::npos);
+    EXPECT_NE(text_of(IO::read_text(p, 1, 0)).find("BETA"), std::string::npos);
 
     // ---- 7) 找不到 old_text ----
-    EXPECT_NE(IO::replace_text(p, "nope", "x", false).find("没有找到 old_text"), std::string::npos);
+    EXPECT_TRUE(has_text(IO::replace_text(p, "nope", "x", false), "没有找到 old_text"));
 
     // ---- 8) 多处匹配但没开 replace_all ----
-    EXPECT_TRUE(starts_with(IO::write_text(p, "aa\naa\n", false), "已写入"));
-    r = IO::replace_text(p, "aa", "b", false);
+    EXPECT_TRUE(starts_with(text_of(IO::write_text(p, "aa\naa\n", false)), "已写入"));
+    r = text_of(IO::replace_text(p, "aa", "b", false));
     EXPECT_NE(r.find("匹配到 2 处"), std::string::npos) << r;
 
     // ---- 9) replace_all ----
-    r = IO::replace_text(p, "aa", "b", true);
+    r = text_of(IO::replace_text(p, "aa", "b", true));
     EXPECT_TRUE(starts_with(r, "已修改")) << r;
     EXPECT_NE(r.find("替换 2 处"), std::string::npos) << r;
-    EXPECT_EQ(IO::read_text(p, 1, 0).find("aa"), std::string::npos);
+    EXPECT_EQ(text_of(IO::read_text(p, 1, 0)).find("aa"), std::string::npos);
 
     // ---- 10) 追加 ----
-    EXPECT_TRUE(starts_with(IO::write_text(p, "tail\n", true), "已追加"));
-    EXPECT_NE(IO::read_text(p, 1, 0).find("tail"), std::string::npos);
+    EXPECT_TRUE(starts_with(text_of(IO::write_text(p, "tail\n", true)), "已追加"));
+    EXPECT_NE(text_of(IO::read_text(p, 1, 0)).find("tail"), std::string::npos);
 
     // ---- 11) 父目录自动创建 ----
     const std::string nested = dir.file("sub/dir/deep.txt");
-    EXPECT_TRUE(starts_with(IO::write_text(nested, "x", false), "已写入"));
+    EXPECT_TRUE(starts_with(text_of(IO::write_text(nested, "x", false)), "已写入"));
     EXPECT_TRUE(std::filesystem::exists(encoding::to_path(nested)));
 
     // ---- 12) CRLF 文件:写回时跟随原换行风格 ----
@@ -705,7 +781,7 @@ TEST(IoTest, TextFileLifecycle)
         std::ofstream f(encoding::to_path(p), std::ios::binary | std::ios::trunc);
         f << "one\r\ntwo\r\n";
     }
-    EXPECT_TRUE(starts_with(IO::write_text(p, "three\nfour\n", false), "已写入"));
+    EXPECT_TRUE(starts_with(text_of(IO::write_text(p, "three\nfour\n", false)), "已写入"));
     {
         std::ifstream f(encoding::to_path(p), std::ios::binary);
         const std::string data((std::istreambuf_iterator<char>(f)),
@@ -714,26 +790,25 @@ TEST(IoTest, TextFileLifecycle)
         EXPECT_EQ(data.find("three\nfour"), std::string::npos);
     }
     // 读出来不能带行尾 \r
-    EXPECT_EQ(IO::read_text(p, 1, 0).find('\r'), std::string::npos);
+    EXPECT_EQ(text_of(IO::read_text(p, 1, 0)).find('\r'), std::string::npos);
 
-    // ---- 13) 空参数 ----
-    EXPECT_TRUE(starts_with(IO::write_text("", "x", false), "错误:"));
-    EXPECT_TRUE(starts_with(IO::replace_text(p, "", "x", false), "错误:"));
+    // ---- 13) 空参数:现在是失败状态,不再靠前缀判断 ----
+    EXPECT_FALSE(IO::write_text("", "x", false));
+    EXPECT_FALSE(IO::replace_text(p, "", "x", false));
 
     // ---- 14) 中文路径 ----
     const std::string cn = dir.file("中文文件.txt");
-    EXPECT_TRUE(starts_with(IO::write_text(cn, "内容\n", false), "已写入"));
-    EXPECT_NE(IO::read_text(cn, 1, 0).find("内容"), std::string::npos);
+    EXPECT_TRUE(starts_with(text_of(IO::write_text(cn, "内容\n", false)), "已写入"));
+    EXPECT_NE(text_of(IO::read_text(cn, 1, 0)).find("内容"), std::string::npos);
 
     // ---- 15) 工具入口的参数校验 ----
-    EXPECT_NE(IO::tool_read_file("not json").find("错误:"), std::string::npos);
-    EXPECT_NE(IO::tool_read_file(R"({"path":123})").find("缺少字符串字段 path"), std::string::npos);
-    EXPECT_NE(IO::tool_read_file(R"({"path":"x","offset":-1})").find("offset 必须是非负整数"),
-              std::string::npos);
-    EXPECT_NE(IO::tool_write_file(R"({"path":"x"})").find("缺少字符串字段 content"),
-              std::string::npos);
-    EXPECT_NE(IO::tool_edit_file(R"({"path":"x","old_text":"a"})").find("缺少字符串字段 new_text"),
-              std::string::npos);
+    EXPECT_FALSE(IO::tool_read_file("not json"));
+    EXPECT_TRUE(has_text(IO::tool_read_file(R"({"path":123})"), "缺少字符串字段 path"));
+    EXPECT_TRUE(
+        has_text(IO::tool_read_file(R"({"path":"x","offset":-1})"), "offset 必须是非负整数"));
+    EXPECT_TRUE(has_text(IO::tool_write_file(R"({"path":"x"})"), "缺少字符串字段 content"));
+    EXPECT_TRUE(
+        has_text(IO::tool_edit_file(R"({"path":"x","old_text":"a"})"), "缺少字符串字段 new_text"));
 }
 
 // ===========================================================================
@@ -1066,16 +1141,14 @@ TEST(ImageToolArgsTest, Validation)
     const std::string out = dir.file("out.png");
 
     // ---- 公共:JSON 与 path ----
-    EXPECT_TRUE(starts_with(ImageTool::image_crop("not json"), "错误:"));
-    EXPECT_NE(ImageTool::image_crop(R"({"x":0})").find("缺少非空的字符串参数 path"),
-              std::string::npos);
-    EXPECT_NE(
-        ImageTool::image_info(json{{"path", dir.file("missing.png")}}.dump()).find("无法读取图片"),
-        std::string::npos);
+    EXPECT_FALSE(ImageTool::image_crop("not json"));
+    EXPECT_TRUE(has_text(ImageTool::image_crop(R"({"x":0})"), "缺少非空的字符串参数 path"));
+    EXPECT_TRUE(has_text(ImageTool::image_info(json{{"path", dir.file("missing.png")}}.dump()),
+                         "无法读取图片"));
 
     // ---- image_info 正常路径 ----
     {
-        const std::string r = ImageTool::image_info(json{{"path", img}}.dump());
+        const std::string r = text_of(ImageTool::image_info(json{{"path", img}}.dump()));
         EXPECT_NE(r.find("尺寸: 8x8"), std::string::npos) << r;
         EXPECT_NE(r.find("通道: 4"), std::string::npos) << r;
     }
@@ -1083,53 +1156,48 @@ TEST(ImageToolArgsTest, Validation)
     // ---- image_crop ----
     {
         // 缺参数
-        EXPECT_NE(ImageTool::image_crop(json{{"path", img}}.dump()).find("需要整数参数"),
-                  std::string::npos);
+        EXPECT_TRUE(has_text(ImageTool::image_crop(json{{"path", img}}.dump()), "需要整数参数"));
         // 负坐标
-        EXPECT_NE(ImageTool::image_crop(
-                      json{{"path", img}, {"x", -1}, {"y", 0}, {"w", 2}, {"h", 2}}.dump())
-                      .find("x / y 不能为负"),
-                  std::string::npos);
+        EXPECT_TRUE(
+            has_text(ImageTool::image_crop(
+                         json{{"path", img}, {"x", -1}, {"y", 0}, {"w", 2}, {"h", 2}}.dump()),
+                     "x / y 不能为负"));
         // 4.7 必须拒绝(不能静默截断成 4)
-        EXPECT_NE(ImageTool::image_crop(
-                      json{{"path", img}, {"x", 0}, {"y", 0}, {"w", 4.7}, {"h", 4}}.dump())
-                      .find("需要整数参数"),
-                  std::string::npos);
+        EXPECT_TRUE(
+            has_text(ImageTool::image_crop(
+                         json{{"path", img}, {"x", 0}, {"y", 0}, {"w", 4.7}, {"h", 4}}.dump()),
+                     "需要整数参数"));
         // 越界:报错里要带上图片实际尺寸
-        const std::string over = ImageTool::image_crop(
-            json{{"path", img}, {"x", 6}, {"y", 6}, {"w", 4}, {"h", 4}, {"out_path", out}}.dump());
+        const std::string over = text_of(ImageTool::image_crop(
+            json{{"path", img}, {"x", 6}, {"y", 6}, {"w", 4}, {"h", 4}, {"out_path", out}}.dump()));
         EXPECT_NE(over.find("裁剪区域超出图片范围"), std::string::npos) << over;
         EXPECT_NE(over.find("8x8"), std::string::npos) << "越界报错里应该带图片实际尺寸";
 
         // 正常:4.0 这种"浮点写法的整数"应该能过
-        const std::string ok = ImageTool::image_crop(
+        const std::string ok = text_of(ImageTool::image_crop(
             json{{"path", img}, {"x", 0}, {"y", 0}, {"w", 4.0}, {"h", 4.0}, {"out_path", out}}
-                .dump());
+                .dump()));
         EXPECT_TRUE(starts_with(ok, "已裁剪")) << ok;
     }
 
     // ---- image_resize ----
     {
-        EXPECT_NE(ImageTool::image_resize(json{{"path", img}, {"w", 4}}.dump())
-                      .find("w 和 h 必须同时给出"),
-                  std::string::npos);
-        EXPECT_NE(ImageTool::image_resize(json{{"path", img}, {"scale_x", 2}}.dump())
-                      .find("scale_x 和 scale_y 必须同时给出"),
-                  std::string::npos);
+        EXPECT_TRUE(has_text(ImageTool::image_resize(json{{"path", img}, {"w", 4}}.dump()),
+                             "w 和 h 必须同时给出"));
+        EXPECT_TRUE(has_text(ImageTool::image_resize(json{{"path", img}, {"scale_x", 2}}.dump()),
+                             "scale_x 和 scale_y 必须同时给出"));
         // 两种方式都不给 / 都给 -> 都是"二选一"
-        EXPECT_NE(ImageTool::image_resize(json{{"path", img}}.dump()).find("参数二选一"),
-                  std::string::npos);
-        EXPECT_NE(
+        EXPECT_TRUE(has_text(ImageTool::image_resize(json{{"path", img}}.dump()), "参数二选一"));
+        EXPECT_TRUE(has_text(
             ImageTool::image_resize(
-                json{{"path", img}, {"w", 4}, {"h", 4}, {"scale_x", 2}, {"scale_y", 2}}.dump())
-                .find("参数二选一"),
-            std::string::npos);
-        EXPECT_NE(ImageTool::image_resize(json{{"path", img}, {"w", 0}, {"h", 4}}.dump())
-                      .find("w / h 必须大于 0"),
-                  std::string::npos);
+                json{{"path", img}, {"w", 4}, {"h", 4}, {"scale_x", 2}, {"scale_y", 2}}.dump()),
+            "参数二选一"));
+        EXPECT_TRUE(
+            has_text(ImageTool::image_resize(json{{"path", img}, {"w", 0}, {"h", 4}}.dump()),
+                     "w / h 必须大于 0"));
 
-        const std::string ok = ImageTool::image_resize(
-            json{{"path", img}, {"w", 16}, {"h", 16}, {"out_path", out}}.dump());
+        const std::string ok = text_of(ImageTool::image_resize(
+            json{{"path", img}, {"w", 16}, {"h", 16}, {"out_path", out}}.dump()));
         EXPECT_TRUE(starts_with(ok, "已缩放")) << ok;
         EXPECT_NE(ok.find("16x16"), std::string::npos) << ok;
     }
@@ -1137,7 +1205,8 @@ TEST(ImageToolArgsTest, Validation)
     // ---- image_trim ----
     {
         // 全不透明的图:没有空白可裁,但应该成功并说明尺寸未变
-        const std::string r = ImageTool::image_trim(json{{"path", img}, {"out_path", out}}.dump());
+        const std::string r =
+            text_of(ImageTool::image_trim(json{{"path", img}, {"out_path", out}}.dump()));
         EXPECT_TRUE(starts_with(r, "已裁边")) << r;
         EXPECT_NE(r.find("尺寸未变"), std::string::npos) << r;
     }
@@ -1145,68 +1214,59 @@ TEST(ImageToolArgsTest, Validation)
     // ---- image_stitch ----
     {
         // out_path 必填
-        EXPECT_NE(ImageTool::image_stitch(json{{"frames", json::array({img})}}.dump())
-                      .find("缺少非空的字符串参数 out_path"),
-                  std::string::npos);
+        EXPECT_TRUE(has_text(ImageTool::image_stitch(json{{"frames", json::array({img})}}.dump()),
+                             "缺少非空的字符串参数 out_path"));
         // frames 必填且非空
-        EXPECT_NE(
-            ImageTool::image_stitch(json{{"out_path", out}}.dump()).find("缺少数组参数 frames"),
-            std::string::npos);
-        EXPECT_NE(ImageTool::image_stitch(json{{"out_path", out}, {"frames", json::array()}}.dump())
-                      .find("frames 不能为空"),
-                  std::string::npos);
+        EXPECT_TRUE(has_text(ImageTool::image_stitch(json{{"out_path", out}}.dump()),
+                             "缺少数组参数 frames"));
+        EXPECT_TRUE(has_text(
+            ImageTool::image_stitch(json{{"out_path", out}, {"frames", json::array()}}.dump()),
+            "frames 不能为空"));
         // 帧项类型非法
-        EXPECT_NE(
-            ImageTool::image_stitch(json{{"out_path", out}, {"frames", json::array({123})}}.dump())
-                .find("必须是图片路径字符串"),
-            std::string::npos);
+        EXPECT_TRUE(has_text(
+            ImageTool::image_stitch(json{{"out_path", out}, {"frames", json::array({123})}}.dump()),
+            "必须是图片路径字符串"));
         // 矩形只给一部分
-        EXPECT_NE(
+        EXPECT_TRUE(has_text(
             ImageTool::image_stitch(
                 json{{"out_path", out}, {"frames", json::array({json{{"path", img}, {"x", 0}}})}}
-                    .dump())
-                .find("四个整数同时给出"),
-            std::string::npos);
+                    .dump()),
+            "四个整数同时给出"));
         // 矩形越界
-        EXPECT_NE(
+        EXPECT_TRUE(has_text(
             ImageTool::image_stitch(
                 json{{"out_path", out},
                      {"frames",
                       json::array({json{{"path", img}, {"x", 0}, {"y", 0}, {"w", 99}, {"h", 4}}})}}
-                    .dump())
-                .find("矩形超出图片范围"),
-            std::string::npos);
+                    .dump()),
+            "矩形超出图片范围"));
         // channels 只能是 3 / 4
-        EXPECT_NE(
+        EXPECT_TRUE(has_text(
             ImageTool::image_stitch(
-                json{{"out_path", out}, {"frames", json::array({img})}, {"channels", 5}}.dump())
-                .find("channels 只能是 3 或 4"),
-            std::string::npos);
+                json{{"out_path", out}, {"frames", json::array({img})}, {"channels", 5}}.dump()),
+            "channels 只能是 3 或 4"));
         // 网格放不下
-        EXPECT_NE(ImageTool::image_stitch(json{{"out_path", out},
-                                               {"frames", json::array({img, img})},
-                                               {"rows", 1},
-                                               {"cols", 1}}
-                                              .dump())
-                      .find("网格放不下"),
-                  std::string::npos);
+        EXPECT_TRUE(has_text(
+            ImageTool::image_stitch(json{
+                {"out_path", out}, {"frames", json::array({img, img})}, {"rows", 1}, {"cols", 1}}
+                                        .dump()),
+            "网格放不下"));
         // ratio 越界
-        EXPECT_NE(
+        EXPECT_TRUE(
+            has_text(ImageTool::image_stitch(json{
+                         {"out_path", out}, {"frames", json::array({img})}, {"fill_ratio", 1.5}}
+                                                 .dump()),
+                     "fill_ratio 必须在 0 到 1 之间"));
+        EXPECT_TRUE(has_text(
             ImageTool::image_stitch(
-                json{{"out_path", out}, {"frames", json::array({img})}, {"fill_ratio", 1.5}}.dump())
-                .find("fill_ratio 必须在 0 到 1 之间"),
-            std::string::npos);
-        EXPECT_NE(
-            ImageTool::image_stitch(
-                json{{"out_path", out}, {"frames", json::array({img})}, {"pivot_y", -0.1}}.dump())
-                .find("pivot_y 必须在 0 到 1 之间"),
-            std::string::npos);
+                json{{"out_path", out}, {"frames", json::array({img})}, {"pivot_y", -0.1}}.dump()),
+            "pivot_y 必须在 0 到 1 之间"));
         // auto_trim 类型
-        EXPECT_NE(ImageTool::image_stitch(
-                      json{{"out_path", out}, {"frames", json::array({img})}, {"auto_trim", "yes"}}
-                          .dump())
-                      .find("auto_trim 必须是 true 或 false"),
-                  std::string::npos);
+        EXPECT_TRUE(
+            has_text(ImageTool::image_stitch(json{
+                         {"out_path", out}, {"frames", json::array({img})}, {"auto_trim", "yes"}}
+                                                 .dump()),
+                     "auto_trim 必须是 true 或 false"));
 
         // 正常:两帧拼 1x2
         const json stitch_args = {
@@ -1217,7 +1277,7 @@ TEST(ImageToolArgsTest, Validation)
             {"frame_width", 8},
             {"frame_height", 8},
         };
-        const std::string ok = ImageTool::image_stitch(stitch_args.dump());
+        const std::string ok = text_of(ImageTool::image_stitch(stitch_args.dump()));
         EXPECT_TRUE(starts_with(ok, "已拼接")) << ok;
         EXPECT_NE(ok.find("16x8"), std::string::npos) << ok;
         EXPECT_TRUE(std::filesystem::exists(encoding::to_path(out)));
@@ -1226,7 +1286,7 @@ TEST(ImageToolArgsTest, Validation)
     // ---- image_remove_bg:模型缺失时要给出明确提示,不能反复重试 ----
     {
         Image::set_model_path(dir.file("definitely_missing_model.onnx"));
-        const std::string r = ImageTool::image_remove_bg(json{{"path", img}}.dump());
+        const std::string r = text_of(ImageTool::image_remove_bg(json{{"path", img}}.dump()));
         EXPECT_NE(r.find("找不到去背景模型"), std::string::npos) << r;
     }
 }

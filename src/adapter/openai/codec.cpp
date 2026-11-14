@@ -252,10 +252,7 @@ json encode_tools(const std::vector<ToolSpec>& tools)
     json arr = json::array();
     for (const auto& t : tools)
     {
-        auto params = json::parse(t.parameters, nullptr, false);
-        if (params.is_discarded())
-            continue;  // 注册时 schema 写错了，跳过这个工具别把脏数据发出去
-
+        // parameters 在注册时已经 parse 过并校验过形状,这里直接塞
         arr.push_back({
             {"type", "function"},
             {
@@ -263,7 +260,7 @@ json encode_tools(const std::vector<ToolSpec>& tools)
                 {
                     {"name", t.name},
                     {"description", t.description},
-                    {"parameters", std::move(params)},
+                    {"parameters", t.parameters},
                 },
             },
         });

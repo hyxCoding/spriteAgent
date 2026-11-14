@@ -32,7 +32,7 @@ nlohmann::json encode_vision_message(const std::string& prompt,
                                      const std::string& detail);
 
 // 注册表给的中性工具声明 -> OpenAI 标准 tools 数组(适配就发生在这里)。
-// parameters 解析失败的工具跳过，别把脏数据发出去
+// parameters 已经是解析好的 JSON,这里不再做任何校验
 nlohmann::json encode_tools(const std::vector<ToolSpec>& tools);
 
 // /chat/completions 的完整响应 -> 领域类型(取 choices[0].message)

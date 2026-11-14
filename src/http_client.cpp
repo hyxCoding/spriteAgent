@@ -2,6 +2,7 @@
 
 #include <curl/curl.h>
 
+#include <cctype>
 #include <chrono>
 #include <memory>
 
@@ -55,6 +56,41 @@ size_t on_recv(char* ptr, size_t size, size_t nmemb, void* userdata)
                                   .count();
     }
     ctx->body->append(ptr, bytes);
+    return bytes;
+}
+
+// 逐行收响应头。一次请求可能收到多段(100-continue、302 跳转),
+// 每见到 "HTTP/" 开头的状态行就清空上一段,最后留下的是最终响应的头
+size_t on_header(char* ptr, size_t size, size_t nmemb, void* userdata)
+{
+    auto* out = static_cast<std::vector<std::pair<std::string, std::string>>*>(userdata);
+    const size_t bytes = size * nmemb;
+    const std::string line(ptr, bytes);
+
+    if (line.rfind("HTTP/", 0) == 0)
+    {
+        out->clear();
+        return bytes;
+    }
+    if (line == "\r\n" || line == "\n")
+        return bytes;  // 头结束的空行
+
+    const auto colon = line.find(':');
+    if (colon == std::string::npos)
+        return bytes;
+
+    std::string name = line.substr(0, colon);
+    for (char& c : name)
+        c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+
+    std::size_t begin = colon + 1;
+    while (begin < line.size() && (line[begin] == ' ' || line[begin] == '\t'))
+        ++begin;
+    std::size_t end = line.size();
+    while (end > begin && (line[end - 1] == '\r' || line[end - 1] == '\n'))
+        --end;
+
+    out->emplace_back(std::move(name), line.substr(begin, end - begin));
     return bytes;
 }
 
@@ -172,6 +208,8 @@ http::Response perform(const http::Request& req, bool use_post)
     curl_easy_setopt(c, CURLOPT_HTTPHEADER, headers);
     curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, on_recv);
     curl_easy_setopt(c, CURLOPT_WRITEDATA, &ctx);
+    curl_easy_setopt(c, CURLOPT_HEADERFUNCTION, on_header);
+    curl_easy_setopt(c, CURLOPT_HEADERDATA, &res.headers);
 
     // 不用 CURLOPT_TIMEOUT(整个传输的硬上限):服务端慢慢生成、字节一直在流回来的
     // 情况不该被误杀。低速判据才是"两次读之间的空闲时间"语义

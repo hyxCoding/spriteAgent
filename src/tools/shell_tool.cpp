@@ -15,22 +15,29 @@ constexpr int kDefaultTimeoutMs = 30000;
 constexpr int kMinTimeoutMs = 1000;
 constexpr int kMaxTimeoutMs = 600000;
 
-// 把执行结果拼成模型能读的文本
-std::string format_result(const CmdResult& r, int timeout_ms)
+// 把执行结果拼成模型能读的文本。
+// 被拒和超时算失败(Result 的 err 非 Ok),非零退出码不算 —— 那是有信息量的正常结果,
+// 由模型自己判断要不要重试
+ToolResult format_result(const CmdResult& r, int timeout_ms)
 {
     if (r.denied)
     {
-        return "错误:" + r.out;
+        return tool_fail(r.out);
     }
 
     std::string text;
     if (r.timed_out)
     {
-        text += "错误:命令在 " + std::to_string(timeout_ms) + " ms 内未结束,已终止整个进程树\n";
+        text += "命令在 " + std::to_string(timeout_ms) + " ms 内未结束,已终止整个进程树\n";
     }
     text += r.out.empty() ? std::string("(无输出)") : r.out;
     text += "\n[退出码] " + std::to_string(r.exit_code);
-    return text;
+
+    if (r.timed_out)
+    {
+        return tool_fail(std::move(text));
+    }
+    return tool_ok(std::move(text));
 }
 
 }  // namespace
@@ -40,21 +47,21 @@ ShellTool::ShellTool(ProcessRunner& runner, ShellPolicy policy)
 {
 }
 
-std::string ShellTool::execute(const std::string& argument) const
+ToolResult ShellTool::execute(const std::string& argument) const
 {
     json j;
     if (!json_util::as_object(argument, j))
-        return "错误:参数不是合法的 JSON 对象";
+        return tool_fail("参数不是合法的 JSON 对象");
 
     std::string cmd;
     if (!json_util::get_str(j, "cmd", cmd))
-        return "错误:缺少字符串参数 cmd";
+        return tool_fail("缺少字符串参数 cmd");
     if (cmd.empty())
-        return "错误:cmd 为空";
+        return tool_fail("cmd 为空");
 
     int timeout_ms = kDefaultTimeoutMs;
     if (!json_util::get_int_opt(j, "timeout_ms", timeout_ms))
-        return "错误:timeout_ms 必须是整数";
+        return tool_fail("timeout_ms 必须是整数");
     timeout_ms = std::clamp(timeout_ms, kMinTimeoutMs, kMaxTimeoutMs);
 
     // 1) 策略:denied 只可能来自这里

@@ -5,7 +5,8 @@
 
 #include "adapter/adapter.hpp"
 #include "encoding.hpp"
-#include "json.hpp"
+#include "json_util.hpp"
+#include "mcp/mcp_registry.hpp"
 #include "message/message.hpp"
 #include "str_util.hpp"
 #include "tools/tools.hpp"
@@ -14,6 +15,10 @@ using json = nlohmann::json;
 
 namespace
 {
+
+// 子代理最多套几层。0 是主代理,所以 1 表示"主代理能开子代理,子代理不能再开"。
+// 子代理的 Tools 表里本来就没有 spawn_subagent,这层判断只是防外部拼装
+constexpr int kMaxSubagentDepth = 1;
 
 // 摘要输入的单条截断。UTF-8 安全截断只有 encoding::clip_utf8 一份实现,
 // 这里只负责在真截断时补个省略号
@@ -203,6 +208,10 @@ Agent::Agent(bool is_subagent)
         m_max_turns = 200;
         m_system_prompt = msg::get_system_prompt("system_prompt.json");
     }
+
+    // 工具表按受众建好。子代理那份天然不含 spawn_subagent,
+    // 所以"不许套娃"不再需要运行期判断
+    refresh_tools();
 }
 
 void Agent::add_client(const LLMClient& client)
@@ -277,6 +286,99 @@ bool Agent::load_config(const std::string& path)
     return switch_client(j.value("use", 1) - 1);
 }
 
+void Agent::refresh_tools()
+{
+    m_tools.clear();
+
+    // 内置模板是全局共享的 const 数据,这里只是把 shared_ptr 拷进表里,
+    // 不复制任何 std::function
+    for (const auto& e : builtin_templates())
+        m_tools.add(e);
+
+    // MCP 工具和内置工具进同一张表。revision 没变时 tool_entries() 返回缓存,
+    // 变了才重建那一批(可能连网,所以只在建表时调,不要放进工具循环)
+    for (const auto& e : mcp::McpRegistry::instance().tool_entries())
+        m_tools.add(e);
+
+    // 只有主代理能开子代理。子代理的表里根本没有这个工具,
+    // 于是"不许套娃"从"运行时按受众过滤"变成了"构造期就不放"
+    if (!m_isSubagent)
+        m_tools.add(make_spawn_entry());
+
+    m_tool_infos = m_tools.get_tools();
+    m_mcp_revision = mcp::McpRegistry::instance().revision();
+}
+
+std::shared_ptr<const ToolEntry> Agent::make_spawn_entry()
+{
+    auto e = std::make_shared<ToolEntry>();
+    e->name = "spawn_subagent";
+    e->description =
+        "启动一个子代理独立完成一项子任务,阻塞等待它跑完后返回结果文本。"
+        "子代理看不到当前对话,任务描述必须自包含(背景、要求、期望产出)";
+    e->parameters = make_schema(
+        R"({"type":"object","properties":{"task":{"type":"string","description":"交给子代理的完整任务描述,需包含足够上下文和明确的期望产出"}},"required":["task"]})");
+
+    // 捕获 this。共享模板不能捕获某个具体 Agent,所以这个工具由 Agent
+    // 自己注册 —— 顺带让每个 Agent 可以有一套自己的子代理策略
+    e->fn = [this](const std::string& argument, ToolContext& ctx)
+    { return run_subagent(argument, ctx); };
+
+    return e;
+}
+
+ToolResult Agent::run_subagent(const std::string& argument, ToolContext& ctx)
+{
+    json j;
+    if (!json_util::as_object(argument, j))
+        return tool_fail("参数不是合法 JSON");
+
+    std::string task;
+    if (!json_util::get_str(j, "task", task))
+        return tool_fail("缺少字符串字段 task");
+
+    if (task.empty())
+    {
+        return tool_fail("task 不能为空");
+    }
+
+    // 子代理的表里没有这个工具,正常路径到不了这里。
+    // 保留这层是因为 Tools 可以被外部拼装,防御性留一道
+    if (ctx.depth >= kMaxSubagentDepth)
+    {
+        return tool_fail("子代理不能再启动子代理(当前嵌套深度 " + std::to_string(ctx.depth) + ")");
+    }
+
+    Agent sub(/*is_subagent=*/true);
+    sub.add_client(ctx.subagent_client);
+    sub.set_tool_depth(ctx.depth + 1);
+
+    const std::string result = sub.run(task);  // 阻塞到子代理跑完
+    if (result.empty())
+    {
+        return tool_fail("子代理没有返回内容");
+    }
+    return tool_ok(result);
+}
+
+ToolContext Agent::make_tool_context()
+{
+    ToolContext ctx;
+
+    // 三个外部模型默认跟随当前对话客户端。set_* 过的用覆盖值。
+    // 以前是 Tools 单例里 set_provider([&agent]{ return agent.current_client(); }),
+    // 等于让全局对象持有对栈上 Agent 的引用
+    const LLMClient current = current_client();
+    ctx.subagent_client = m_subagent_client.value_or(current);
+    ctx.vision_client = m_vision_client.value_or(current);
+    ctx.image_gen_client = m_image_gen_client.value_or(current);
+
+    ctx.depth = m_tool_depth;
+    ctx.cancelled = &m_cancelled;
+
+    return ctx;
+}
+
 std::string Agent::run(const std::string& user_input)
 {
     if (m_clients.empty())
@@ -293,11 +395,14 @@ std::string Agent::run(const std::string& user_input)
     // 用户这句话先进上下文,再开始跑
     m_msgs.push_back(msg::make_text_message(Role::User, user_input));
 
-    // 注册表给的就是协议无关的中性声明，直接引用单例里那份，不拷贝也不转换。
-    // 包成哪种线格式由协议层自己决定。
-    // 子代理拿的是去掉 spawn_subagent 的那份，避免它再往下套一层
-    const ToolInfos& tool_infos = m_isSubagent ? Tools::instance().get_subagent_tool_info()
-                                               : Tools::instance().get_tool_info();
+    // MCP 工具集变了才重建工具表。正常情况下这里就是一次 uint64 比较 ——
+    // 不要在工具循环里查 revision,那会反复问注册表
+    if (m_mcp_revision != mcp::McpRegistry::instance().revision())
+        refresh_tools();
+
+    // 工具环境一份,整轮复用。子代理会自己再造一份(depth + 1),
+    // 不共享 —— 否则嵌套时两边会互相覆盖
+    ToolContext tool_ctx = make_tool_context();
 
     int cnt = 0;
     while (cnt++ < m_max_turns)
@@ -312,8 +417,8 @@ std::string Agent::run(const std::string& user_input)
         // 1) 组装请求。messages 直接指向上下文，不拷贝
         adapter::ChatRequest req;
         req.messages = &m_msgs;
-        if (!tool_infos.empty())
-            req.tools = &tool_infos;
+        if (!m_tool_infos.empty())
+            req.tools = &m_tool_infos;
 
         // 2) 发请求，拿回归一化后的 assistant 消息
         auto reply = m_clients[m_current_client].chat(req);
@@ -341,8 +446,11 @@ std::string Agent::run(const std::string& user_input)
         // 5) 每个 tool_call 回一条 role=tool 消息,id 一一对应
         for (const auto& tc : calls)
         {
-            msg::Message tool_msg = msg::make_text_message(
-                Role::Tool, Tools::instance().execute(tc.name, tc.arguments));
+            // 失败统一在这里补 "错误:" 前缀。以前这个前缀散在 69 处各拼一遍,
+            // 工具想表达"我失败了"只能靠改自己的返回值文本
+            const ToolResult r = m_tools.execute(tc.name, tc.arguments, tool_ctx);
+            msg::Message tool_msg =
+                msg::make_text_message(Role::Tool, r ? r.value : "错误:" + r.detail);
             tool_msg.tool_call_id = tc.id;
             m_msgs.push_back(std::move(tool_msg));
         }

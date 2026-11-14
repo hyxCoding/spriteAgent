@@ -62,6 +62,12 @@ add_library(spriteAgent_core STATIC
     src/adapter/openai/codec.cpp
     src/adapter/openai/chat.cpp
     src/adapter/openai/image.cpp
+    # ---------- MCP ----------
+    # 传输和会话是分开的:以后加 stdio 只多一个 transport_stdio.cpp,
+    # client / registry 一行不用改
+    src/mcp/transport_http.cpp
+    src/mcp/mcp_client.cpp
+    src/mcp/mcp_registry.cpp
 )
 
 # ========== 可执行文件 ==========

@@ -10,6 +10,7 @@
 #include <json.hpp>
 #include <string>
 #include <system_error>
+#include <utility>
 #include <vector>
 
 #include "encoding.hpp"
@@ -43,25 +44,25 @@ std::streamoff file_size(const std::string& path)
 }
 
 // 读整个文件(二进制,原样保留换行)。失败返回 false 并填 err
-bool load_file(const std::string& path, std::string& out, std::string& err)
+bool load_file(const std::string& path, std::string& out, ToolResult& err)
 {
     const std::streamoff size = file_size(path);
     if (size < 0)
     {
-        err = "错误:无法打开文件: " + path;
+        err = tool_fail("无法打开文件: " + path);
         return false;
     }
     if (static_cast<std::uintmax_t>(size) > kMaxBytes)
     {
-        err = "错误:文件太大(" + std::to_string(size) + " 字节),超过 " + std::to_string(kMaxBytes)
-              + " 字节上限";
+        err = tool_fail("文件太大(" + std::to_string(size) + " 字节),超过 "
+                        + std::to_string(kMaxBytes) + " 字节上限");
         return false;
     }
 
     std::ifstream f(to_path(path), std::ios::binary);
     if (!f)
     {
-        err = "错误:无法打开文件: " + path;
+        err = tool_fail("无法打开文件: " + path);
         return false;
     }
     out.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
@@ -201,20 +202,20 @@ std::string IO::read_image_base64(const std::string& path)
     return out;
 }
 
-std::string IO::read_text(const std::string& path, std::size_t offset, std::size_t limit)
+ToolResult IO::read_text(const std::string& path, std::size_t offset, std::size_t limit)
 {
     const std::streamoff size = file_size(path);
     if (size < 0)
-        return "错误:无法打开文件: " + path;
+        return tool_fail("无法打开文件: " + path);
     if (static_cast<std::uintmax_t>(size) > kMaxBytes)
     {
-        return "错误:文件太大(" + std::to_string(size) + " 字节),超过 " + std::to_string(kMaxBytes)
-               + " 字节上限";
+        return tool_fail("文件太大(" + std::to_string(size) + " 字节),超过 "
+                         + std::to_string(kMaxBytes) + " 字节上限");
     }
 
     std::ifstream f(to_path(path), std::ios::binary);
     if (!f)
-        return "错误:无法打开文件: " + path;
+        return tool_fail("无法打开文件: " + path);
 
     if (limit == 0)
         limit = kDefaultLines;
@@ -261,8 +262,8 @@ std::string IO::read_text(const std::string& path, std::size_t offset, std::size
 
     if (total > 0 && first > total)
     {
-        return "错误:offset=" + std::to_string(offset) + " 超出范围(总行数 " + std::to_string(total)
-               + ")";
+        return tool_fail("offset=" + std::to_string(offset) + " 超出范围(总行数 "
+                         + std::to_string(total) + ")");
     }
 
     const std::size_t width = std::to_string(total > 0 ? total : 1).size();
@@ -303,15 +304,15 @@ std::string IO::read_text(const std::string& path, std::size_t offset, std::size
                    + " 行,用 offset=" + std::to_string(last + 1) + " 继续读]\n";
         }
     }
-    return out;
+    return tool_ok(std::move(out));
 }
 
-bool IO::ensure_parent_dir(const std::string& path, std::string& err)
+bool IO::ensure_parent_dir(const std::string& path, ToolResult& err)
 {
     const fs::path p = to_path(path);
     if (p.empty())
     {
-        err = "错误:路径不是合法的 UTF-8: " + path;
+        err = tool_fail("路径不是合法的 UTF-8: " + path);
         return false;
     }
     if (!p.has_parent_path())
@@ -321,16 +322,16 @@ bool IO::ensure_parent_dir(const std::string& path, std::string& err)
     fs::create_directories(p.parent_path(), ec);  // 已存在不算错
     if (ec)
     {
-        err = "错误:无法创建目录 " + path_to_utf8(p.parent_path()) + ": " + ec.message();
+        err = tool_fail("无法创建目录 " + path_to_utf8(p.parent_path()) + ": " + ec.message());
         return false;
     }
     return true;
 }
 
-std::string IO::write_text(const std::string& path, const std::string& content, bool append)
+ToolResult IO::write_text(const std::string& path, const std::string& content, bool append)
 {
     if (path.empty())
-        return "错误:path 不能为空";
+        return tool_fail("path 不能为空");
 
     // 统一换行:跟随目标文件已有的风格,新文件用 LF。
     // 模型给的永远是 LF,不转换的话重写 CRLF 文件会把整个文件的换行都改掉
@@ -342,7 +343,7 @@ std::string IO::write_text(const std::string& path, const std::string& content, 
         body = encoding::from_utf8(body);
     }
 
-    std::string err;
+    ToolResult err;
     if (!ensure_parent_dir(path, err))
         return err;
 
@@ -352,30 +353,31 @@ std::string IO::write_text(const std::string& path, const std::string& content, 
         std::ofstream f(to_path(path),
                         std::ios::binary | (append ? std::ios::app : std::ios::trunc));
         if (!f)
-            return "错误:无法写入文件: " + path;
+            return tool_fail("无法写入文件: " + path);
 
         f.write(body.data(), static_cast<std::streamsize>(body.size()));
         if (!f)
-            return "错误:写入失败: " + path;
+            return tool_fail("写入失败: " + path);
     }
     catch (const std::exception& e)
     {
-        return "错误:写文件失败: " + std::string(e.what());
+        return tool_fail("写文件失败: " + std::string(e.what()));
     }
 
-    return std::string(append ? "已追加 " : "已写入 ") + path + "(" + std::to_string(body.size())
-           + " 字节)";
+    return tool_ok(std::string(append ? "已追加 " : "已写入 ") + path + "("
+                   + std::to_string(body.size()) + " 字节)");
 }
 
-std::string IO::replace_text(const std::string& path,
-                             const std::string& old_text,
-                             const std::string& new_text,
-                             bool replace_all)
+ToolResult IO::replace_text(const std::string& path,
+                            const std::string& old_text,
+                            const std::string& new_text,
+                            bool replace_all)
 {
     if (old_text.empty())
-        return "错误:old_text 不能为空";
+        return tool_fail("old_text 不能为空");
 
-    std::string data, err;
+    std::string data;
+    ToolResult err;
     if (!load_file(path, data, err))
         return err;
 
@@ -401,14 +403,14 @@ std::string IO::replace_text(const std::string& path,
 
     if (count == 0)
     {
-        return "错误:在 " + path + " 里没有找到 old_text。先用 read_file 核对原文:"
-               "注意缩进用的是空格还是 tab、行尾有没有多余空格,"
-               "也不要把行号前缀 \"NNN| \" 或文件头的元信息复制进来";
+        return tool_fail("在 " + path + " 里没有找到 old_text。先用 read_file 核对原文:"
+                         "注意缩进用的是空格还是 tab、行尾有没有多余空格,"
+                         "也不要把行号前缀 \"NNN| \" 或文件头的元信息复制进来");
     }
     if (count > 1 && !replace_all)
     {
-        return "错误:old_text 匹配到 " + std::to_string(count)
-               + " 处,请给出更长更唯一的片段,或设 replace_all=true";
+        return tool_fail("old_text 匹配到 " + std::to_string(count)
+                         + " 处,请给出更长更唯一的片段,或设 replace_all=true");
     }
 
     const std::size_t kMaxEcho = 3;  // 最多回显几处,replace_all 时不至于刷屏
@@ -434,14 +436,16 @@ std::string IO::replace_text(const std::string& path,
     }
     out.append(data, from, data.size() - from);
 
-    const std::string wret = write_text(path, out, /*append=*/false);
-    if (wret.compare(0, 7, "错误:") == 0)
+    // 以前这里靠比较字符串前缀判断写盘成没成功 —— 拿文本当控制流。
+    // 现在 write_text 自己就带状态,直接透传
+    const ToolResult wret = write_text(path, out, /*append=*/false);
+    if (!wret)
         return wret;
 
     if (out.empty())
     {
-        return "已修改 " + path + ":替换 " + std::to_string(replace_all ? count : 1)
-               + " 处,文件现在是空的";
+        return tool_ok("已修改 " + path + ":替换 " + std::to_string(replace_all ? count : 1)
+                       + " 处,文件现在是空的");
     }
 
     // 回显改动区域:模型看不到自己实际写进去的内容,括号被吃掉、行重复都发现不了
@@ -478,68 +482,68 @@ std::string IO::replace_text(const std::string& path,
         echo += "--- 另有 " + std::to_string(replaced - hits.size()) + " 处改动未显示 ---\n";
     }
 
-    return "已修改 " + path + ":替换 " + std::to_string(replaced) + " 处,以下是改动后的实际内容:\n"
-           + echo;
+    return tool_ok("已修改 " + path + ":替换 " + std::to_string(replaced)
+                   + " 处,以下是改动后的实际内容:\n" + echo);
 }
 
 // ---------- 工具入口 ----------
 
-std::string IO::tool_read_file(const std::string& argument)
+ToolResult IO::tool_read_file(const std::string& argument)
 {
     json j;
     if (!json_util::as_object(argument, j))
-        return "错误:参数不是合法的 JSON 对象";
+        return tool_fail("参数不是合法的 JSON 对象");
 
     std::string path;
     if (!json_util::get_str(j, "path", path) || path.empty())
-        return "错误:缺少字符串字段 path";
+        return tool_fail("缺少字符串字段 path");
 
     std::size_t offset = 1;
     std::size_t limit = 0;
     if (!json_util::get_size_opt(j, "offset", 1, offset))
-        return "错误:offset 必须是非负整数";
+        return tool_fail("offset 必须是非负整数");
     if (!json_util::get_size_opt(j, "limit", 0, limit))
-        return "错误:limit 必须是非负整数";
+        return tool_fail("limit 必须是非负整数");
 
     return read_text(path, offset, limit);
 }
 
-std::string IO::tool_write_file(const std::string& argument)
+ToolResult IO::tool_write_file(const std::string& argument)
 {
     json j;
     if (!json_util::as_object(argument, j))
-        return "错误:参数不是合法的 JSON 对象";
+        return tool_fail("参数不是合法的 JSON 对象");
 
     std::string path, content;
     if (!json_util::get_str(j, "path", path) || path.empty())
-        return "错误:缺少字符串字段 path";
+        return tool_fail("缺少字符串字段 path");
     if (!json_util::get_str(j, "content", content))
-        return "错误:缺少字符串字段 content";
+        return tool_fail("缺少字符串字段 content");
 
     bool append = false;
     if (!json_util::get_bool_opt(j, "append", false, append))
-        return "错误:append 必须是布尔值";
+        return tool_fail("append 必须是布尔值");
 
     return write_text(path, content, append);
 }
 
-std::string IO::tool_edit_file(const std::string& argument)
+ToolResult IO::tool_edit_file(const std::string& argument)
 {
     json j;
     if (!json_util::as_object(argument, j))
-        return "错误:参数不是合法的 JSON 对象";
+        return tool_fail("参数不是合法的 JSON 对象");
 
     std::string path, old_text, new_text;
     if (!json_util::get_str(j, "path", path) || path.empty())
-        return "错误:缺少字符串字段 path";
+        return tool_fail("缺少字符串字段 path");
     if (!json_util::get_str(j, "old_text", old_text))
-        return "错误:缺少字符串字段 old_text";
+        return tool_fail("缺少字符串字段 old_text");
     if (!json_util::get_str(j, "new_text", new_text))
-        return "错误:缺少字符串字段 new_text";
+        return tool_fail("缺少字符串字段 new_text");
 
     bool replace_all = false;
     if (!json_util::get_bool_opt(j, "replace_all", false, replace_all))
-        return "错误:replace_all 必须是布尔值";
+        return tool_fail("replace_all 必须是布尔值");
 
     return replace_text(path, old_text, new_text, replace_all);
 }

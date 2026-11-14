@@ -6,6 +6,7 @@
 #include <string>
 
 #include "agent.hpp"
+#include "mcp/mcp_registry.hpp"
 #include "str_util.hpp"
 
 namespace
@@ -38,6 +39,10 @@ Command::Result do_help(Agent&, const std::string&)
                  "  /switch_conversation <文件地址>   读取文件里的对话,替换当前上下文\n"
                  "  /save_conversation <文件地址>     把当前上下文写到文件\n"
                  "  /clear_context                    清空上下文\n"
+                 "  /mcp                              查看 MCP server 状态和工具数\n"
+                 "  /mcp reload                       重载 mcp.json\n"
+                 "  /mcp tools                        列出已注入的 MCP 工具名\n"
+                 "  /mcp enable|disable <名字>        启用 / 停用某个 MCP server\n"
                  "  /exit                             退出\n";
     return Command::Result::Handled;
 }
@@ -113,6 +118,93 @@ Command::Result do_clear_context(Agent& agent, const std::string&)
     return Command::Result::Handled;
 }
 
+// /mcp 系列。四个子命令共用这一个入口,和 Command::handle 的"整行剩余"约定一致
+Command::Result do_mcp(Agent&, const std::string& rest)
+{
+    mcp::McpRegistry& reg = mcp::McpRegistry::instance();
+
+    if (rest.empty() || rest == "list")
+    {
+        // 先取一次快照:它会把 Idle 的 server 连上,状态和工具数才是真的。
+        // 连不上只会标 Failed,不会卡住(失败隔离在 registry 里)
+        reg.snapshot();
+
+        const auto names = reg.names();
+        if (names.empty())
+        {
+            std::cout << "没有配置 MCP server(mcp.json 不存在或 mcpServers 为空)\n";
+            return Command::Result::Handled;
+        }
+
+        for (const auto& n : names)
+        {
+            std::cout << n << "  [" << mcp::to_string(reg.state(n)) << "]  工具 "
+                      << reg.tool_count(n) << " 个";
+
+            const std::string err = reg.last_error(n);
+            if (!err.empty())
+                std::cout << "  " << err;
+            std::cout << "\n";
+        }
+        return Command::Result::Handled;
+    }
+
+    if (rest == "reload")
+    {
+        if (!reg.reload())
+        {
+            std::cout << "重载 MCP 配置失败: " << reg.load_error() << "\n";
+            return Command::Result::Handled;
+        }
+        std::cout << "已重载 MCP 配置,当前 " << reg.snapshot().size() << " 个 MCP 工具\n";
+        return Command::Result::Handled;
+    }
+
+    if (rest == "tools")
+    {
+        const auto& tools = reg.snapshot();
+        if (tools.empty())
+        {
+            std::cout << "当前没有可用的 MCP 工具\n";
+            return Command::Result::Handled;
+        }
+        for (const auto& t : tools)
+            std::cout << t.name << "\n";
+        return Command::Result::Handled;
+    }
+
+    // enable / disable <名字>:命令名之后那一段就是 server 名
+    const auto take_name = [&rest](const char* prefix, std::string& name) -> bool
+    {
+        const std::string p(prefix);
+        if (rest.rfind(p, 0) != 0)
+            return false;
+        name = rest.substr(p.size());
+        return true;
+    };
+
+    std::string name;
+    if (take_name("enable ", name))
+    {
+        if (reg.enable(name))
+            std::cout << "已启用 " << name << "\n";
+        else
+            std::cout << "没有这个 MCP server: " << name << "\n";
+        return Command::Result::Handled;
+    }
+    if (take_name("disable ", name))
+    {
+        if (reg.disable(name))
+            std::cout << "已停用 " << name << "\n";
+        else
+            std::cout << "没有这个 MCP server: " << name << "\n";
+        return Command::Result::Handled;
+    }
+
+    std::cout << "用法: /mcp [list|reload|tools|enable <名字>|disable <名字>]\n";
+    return Command::Result::Handled;
+}
+
 Command::Result do_exit(Agent&, const std::string&)
 {
     return Command::Result::Exit;
@@ -149,6 +241,7 @@ Command::Result Command::handle(const std::string& input, Agent& agent)
         {"/switch_conversation", do_switch_conversation},
         {"/save_conversation", do_save_conversation},
         {"/clear_context", do_clear_context},
+        {"/mcp", do_mcp},
         {"/exit", do_exit},
     };
 

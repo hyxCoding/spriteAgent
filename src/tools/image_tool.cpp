@@ -32,19 +32,17 @@ namespace fs = std::filesystem;
 // 和 Image::MAX_IMAGE_DIMENSION 保持一致。那个常量是 private,这里没法直接引用
 constexpr long long kMaxDim = 8192;
 
-std::string err(const std::string& msg)
-{
-    return "错误:" + msg;
-}
-
 // ---------- 参数解析 ----------
+// 约定:所有"解析 / 读图 / 写盘"的辅助函数都用 ToolResult& 回填失败原因。
+// 默认构造的 ToolResult 是 Ok,所以调用方统一写 if (!helper(...)) return e;
+// 失败文本里不带 "错误:" 前缀,那个前缀由 Agent 写回上下文时统一加
 
 // 只负责把 json_util 的失败翻译成给模型看的一句话,解析规则本身不在这里
-bool parse_object(const std::string& argument, json& j, std::string& e)
+bool parse_object(const std::string& argument, json& j, ToolResult& e)
 {
     if (json_util::as_object(argument, j))
         return true;
-    e = err("参数不是合法的 JSON 对象");
+    e = tool_fail("参数不是合法的 JSON 对象");
     return false;
 }
 
@@ -54,11 +52,11 @@ struct Target
     std::string out;  // 输出文件,缺省等于 in(覆盖原图)
 };
 
-bool parse_target(const json& j, Target& t, std::string& e)
+bool parse_target(const json& j, Target& t, ToolResult& e)
 {
     if (!json_util::get_str(j, "path", t.in) || t.in.empty())
     {
-        e = err("缺少非空的字符串参数 path");
+        e = tool_fail("缺少非空的字符串参数 path");
         return false;
     }
 
@@ -80,22 +78,22 @@ struct FrameSpec
     int h = 0;
 };
 
-bool parse_frames(const json& j, std::vector<FrameSpec>& out, std::string& e)
+bool parse_frames(const json& j, std::vector<FrameSpec>& out, ToolResult& e)
 {
     auto it = j.find("frames");
     if (it == j.end() || !it->is_array())
     {
-        e = err("缺少数组参数 frames");
+        e = tool_fail("缺少数组参数 frames");
         return false;
     }
     if (it->empty())
     {
-        e = err("frames 不能为空");
+        e = tool_fail("frames 不能为空");
         return false;
     }
     if (it->size() > 4096)
     {
-        e = err("frames 数量过多(上限 4096)");
+        e = tool_fail("frames 数量过多(上限 4096)");
         return false;
     }
 
@@ -113,7 +111,7 @@ bool parse_frames(const json& j, std::vector<FrameSpec>& out, std::string& e)
         {
             if (!json_util::get_str(item, "path", f.path))
             {
-                e = err(at + " 缺少字符串字段 path");
+                e = tool_fail(at + " 缺少字符串字段 path");
                 return false;
             }
 
@@ -124,12 +122,12 @@ bool parse_frames(const json& j, std::vector<FrameSpec>& out, std::string& e)
                 if (!json_util::get_int(item, "x", f.x) || !json_util::get_int(item, "y", f.y)
                     || !json_util::get_int(item, "w", f.w) || !json_util::get_int(item, "h", f.h))
                 {
-                    e = err(at + " 的裁剪矩形需要 x / y / w / h 四个整数同时给出");
+                    e = tool_fail(at + " 的裁剪矩形需要 x / y / w / h 四个整数同时给出");
                     return false;
                 }
                 if (f.x < 0 || f.y < 0 || f.w <= 0 || f.h <= 0)
                 {
-                    e = err(at + " 的 x / y 不能为负,w / h 必须大于 0");
+                    e = tool_fail(at + " 的 x / y 不能为负,w / h 必须大于 0");
                     return false;
                 }
                 f.has_rect = true;
@@ -137,13 +135,13 @@ bool parse_frames(const json& j, std::vector<FrameSpec>& out, std::string& e)
         }
         else
         {
-            e = err(at + " 必须是图片路径字符串,或 {path,x,y,w,h} 对象");
+            e = tool_fail(at + " 必须是图片路径字符串,或 {path,x,y,w,h} 对象");
             return false;
         }
 
         if (f.path.empty())
         {
-            e = err(at + " 的 path 为空");
+            e = tool_fail(at + " 的 path 为空");
             return false;
         }
         out.push_back(std::move(f));
@@ -152,16 +150,16 @@ bool parse_frames(const json& j, std::vector<FrameSpec>& out, std::string& e)
 }
 
 // 可选的整数字段:没给就保持 out 原值不动
-bool opt_int(const json& j, const char* key, int& out, std::string& e)
+bool opt_int(const json& j, const char* key, int& out, ToolResult& e)
 {
     if (json_util::get_int_opt(j, key, out))
         return true;
-    e = err(std::string("参数 ") + key + " 必须是整数");
+    e = tool_fail(std::string("参数 ") + key + " 必须是整数");
     return false;
 }
 
 // 可选的 0-1 之间的小数字段(含 0 和 1):没给就保持 out 原值不动
-bool opt_ratio(const json& j, const char* key, float& out, std::string& e)
+bool opt_ratio(const json& j, const char* key, float& out, ToolResult& e)
 {
     if (!j.contains(key))
         return true;
@@ -169,12 +167,12 @@ bool opt_ratio(const json& j, const char* key, float& out, std::string& e)
     double v = 0.0;
     if (!json_util::get_num(j, key, v))
     {
-        e = err(std::string("参数 ") + key + " 必须是数字");
+        e = tool_fail(std::string("参数 ") + key + " 必须是数字");
         return false;
     }
     if (v < 0.0 || v > 1.0)
     {
-        e = err(std::string("参数 ") + key + " 必须在 0 到 1 之间");
+        e = tool_fail(std::string("参数 ") + key + " 必须在 0 到 1 之间");
         return false;
     }
     out = static_cast<float>(v);
@@ -255,11 +253,11 @@ std::string size_of(const Image& img)
     return std::to_string(img.width()) + "x" + std::to_string(img.height());
 }
 
-bool load_image(const std::string& path, Image& img, std::string& e)
+bool load_image(const std::string& path, Image& img, ToolResult& e)
 {
     if (!img.load(path))
     {
-        e = err("无法读取图片(文件不存在或格式不支持): " + path);
+        e = tool_fail("无法读取图片(文件不存在或格式不支持): " + path);
         return false;
     }
     return true;
@@ -267,12 +265,12 @@ bool load_image(const std::string& path, Image& img, std::string& e)
 
 // 用临时文件替换目标:删旧图 -> 改名。
 // 删不掉时旧图还在(只残留一个 tmp);改名失败时新内容留在 tmp 里,不会丢
-bool promote(const std::string& tmp, const std::string& out, std::string& e)
+bool promote(const std::string& tmp, const std::string& out, ToolResult& e)
 {
     const fs::path dst = encoding::to_path(out);
     if (dst.empty())
     {
-        e = err("输出路径不是合法的 UTF-8: " + out);
+        e = tool_fail("输出路径不是合法的 UTF-8: " + out);
         return false;
     }
 
@@ -284,7 +282,7 @@ bool promote(const std::string& tmp, const std::string& out, std::string& e)
         {
             std::error_code ignored;
             fs::remove(encoding::to_path(tmp), ignored);
-            e = err("无法删除原文件 " + out + ": " + ec.message() + "(可能被其它程序占用)");
+            e = tool_fail("无法删除原文件 " + out + ": " + ec.message() + "(可能被其它程序占用)");
             return false;
         }
     }
@@ -292,7 +290,7 @@ bool promote(const std::string& tmp, const std::string& out, std::string& e)
     fs::rename(encoding::to_path(tmp), dst, ec);
     if (ec)
     {
-        e = err("改名失败,新内容留在 " + tmp + ": " + ec.message());
+        e = tool_fail("改名失败,新内容留在 " + tmp + ": " + ec.message());
         return false;
     }
     return true;
@@ -300,11 +298,11 @@ bool promote(const std::string& tmp, const std::string& out, std::string& e)
 
 // 写盘三步:先写临时文件 -> 删旧图 -> 临时文件改名成目标。
 // 任何一步失败,旧图都还在(最多残留一个 .tmp),不会出现"原图被截断成 0 字节"的状态
-bool commit(const Image& img, const std::string& out, std::string& e)
+bool commit(const Image& img, const std::string& out, ToolResult& e)
 {
     if (img.empty())
     {
-        e = err("没有可写出的图像");
+        e = tool_fail("没有可写出的图像");
         return false;
     }
     if (!IO::ensure_parent_dir(out, e))
@@ -317,7 +315,7 @@ bool commit(const Image& img, const std::string& out, std::string& e)
     {
         std::error_code ignored;
         fs::remove(encoding::to_path(tmp), ignored);
-        e = err("写临时文件失败: " + tmp);
+        e = tool_fail("写临时文件失败: " + tmp);
         return false;
     }
 
@@ -326,19 +324,19 @@ bool commit(const Image& img, const std::string& out, std::string& e)
 }
 
 // 读整个文件为原始字节。图生图要把原图原样发出去,解码再编码既掉画质又慢
-bool read_binary(const std::string& path, std::string& out, std::string& e)
+bool read_binary(const std::string& path, std::string& out, ToolResult& e)
 {
     std::ifstream f(encoding::to_path(path), std::ios::binary | std::ios::ate);
     if (!f)
     {
-        e = err("无法打开文件: " + path);
+        e = tool_fail("无法打开文件: " + path);
         return false;
     }
 
     const std::streamsize size = f.tellg();
     if (size <= 0)
     {
-        e = err("文件为空或大小读取失败: " + path);
+        e = tool_fail("文件为空或大小读取失败: " + path);
         return false;
     }
 
@@ -346,7 +344,7 @@ bool read_binary(const std::string& path, std::string& out, std::string& e)
     out.resize(static_cast<std::size_t>(size));
     if (!f.read(out.data(), size))
     {
-        e = err("读取文件失败: " + path);
+        e = tool_fail("读取文件失败: " + path);
         return false;
     }
     return true;
@@ -354,7 +352,7 @@ bool read_binary(const std::string& path, std::string& out, std::string& e)
 
 // 原样写字节。生成的图片是服务端已经编好的 png/jpeg/webp,解码再编码只会掉画质,
 // 所以这里不经过 Image,直接把响应里的字节落盘。落盘顺序和 commit 一致
-bool write_bytes_atomic(const std::string& out, const std::string& bytes, std::string& e)
+bool write_bytes_atomic(const std::string& out, const std::string& bytes, ToolResult& e)
 {
     if (!IO::ensure_parent_dir(out, e))
         return false;
@@ -364,7 +362,7 @@ bool write_bytes_atomic(const std::string& out, const std::string& bytes, std::s
         std::ofstream f(encoding::to_path(tmp), std::ios::binary | std::ios::trunc);
         if (!f)
         {
-            e = err("无法创建临时文件: " + tmp);
+            e = tool_fail("无法创建临时文件: " + tmp);
             return false;
         }
         f.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
@@ -373,7 +371,7 @@ bool write_bytes_atomic(const std::string& out, const std::string& bytes, std::s
         {
             std::error_code ignored;
             fs::remove(encoding::to_path(tmp), ignored);
-            e = err("写临时文件失败: " + tmp);
+            e = tool_fail("写临时文件失败: " + tmp);
             return false;
         }
     }  // 必须先关文件再改名:Windows 上文件还开着时 rename 会失败
@@ -408,33 +406,35 @@ std::string sniff_image_format(const std::string& b)
 
 }  // namespace
 
-std::string ImageTool::recognize_image(const std::string& argument,
-                                       const std::function<LLMClient()>& provider)
+ToolResult ImageTool::recognize_image(const std::string& argument, const ToolContext& ctx)
 {
     json j;
     if (!json_util::as_object(argument, j))
-        return "错误:参数不是合法的 JSON 对象";
+        return tool_fail("参数不是合法的 JSON 对象");
 
     std::string path;
     if (!json_util::get_str(j, "path", path))
-        return "错误:缺少字符串参数 path";
+        return tool_fail("缺少字符串参数 path");
     if (path.empty())
-        return "错误:path 为空";
+        return tool_fail("path 为空");
 
     std::string requirement;
     if (!json_util::get_str(j, "requirement", requirement))
-        return "错误:缺少字符串参数 requirement";
+        return tool_fail("缺少字符串参数 requirement");
     if (requirement.empty())
-        return "错误:requirement 为空";
-    if (!provider)
+        return tool_fail("requirement 为空");
+
+    // 以前这里判的是 std::function 空不空,而它永远有个默认实现,等于没判。
+    // 现在客户端是值,按"模型名都没填"判定没配
+    if (ctx.vision_client.config.model.empty())
     {
-        return "错误:视觉模型的客户端未配置";
+        return tool_fail("视觉模型的客户端未配置");
     }
 
     const std::string b64 = IO::read_image_base64(path);
     if (b64.empty())
     {
-        return "错误:无法读取文件 " + path;
+        return tool_fail("无法读取文件 " + path);
     }
 
     // 单轮多模态：图片数据只走这一次请求，不写进对话上下文。
@@ -444,81 +444,81 @@ std::string ImageTool::recognize_image(const std::string& argument,
     req.image_url = adapter::make_data_url(adapter::mime_from_path(path), b64);
     req.detail = "auto";
 
-    LLMClient client = provider();  // 每次调用现取一份,不跟主代理共用同一个对象
+    LLMClient client = ctx.vision_client;  // 拷一份,不跟主代理共用同一个对象
     auto res = client.vision(req);
     if (!res)
     {
-        return "错误:图片识别请求失败: " + res.detail;
+        // 把底层 Err 带上去:key 错了就是 Auth,连不上就是 Transport
+        return tool_fail(res.err, "图片识别请求失败: " + res.detail);
     }
 
     const std::string& text = res.value.message.text;
     if (text.empty())
     {
-        return "错误:图片识别响应中没有可用文本";
+        return tool_fail("图片识别响应中没有可用文本");
     }
-    return text;
+    return tool_ok(text);
 }
 
-std::string ImageTool::generate_image(const std::string& argument,
-                                      const std::function<LLMClient()>& provider)
+ToolResult ImageTool::generate_image(const std::string& argument, const ToolContext& ctx)
 {
     json j;
     if (!json_util::as_object(argument, j))
-        return "错误:参数不是合法的 JSON 对象";
+        return tool_fail("参数不是合法的 JSON 对象");
 
     std::string prompt;
     if (!json_util::get_str(j, "prompt", prompt))
-        return "错误:缺少字符串参数 prompt";
+        return tool_fail("缺少字符串参数 prompt");
     if (prompt.empty())
-        return "错误:prompt 为空";
+        return tool_fail("prompt 为空");
 
     std::string out_path;
     if (!json_util::get_str(j, "out_path", out_path))
-        return "错误:缺少字符串参数 out_path";
+        return tool_fail("缺少字符串参数 out_path");
     if (out_path.empty())
-        return "错误:out_path 为空";
+        return tool_fail("out_path 为空");
 
-    if (!provider)
+    if (ctx.image_gen_client.config.model.empty())
     {
-        return "错误:生图模型的客户端未配置";
+        return tool_fail("生图模型的客户端未配置");
     }
 
-    LLMClient client = provider();  // 每次调用现取一份,不跟主代理共用同一个对象
+    LLMClient client = ctx.image_gen_client;  // 拷一份,不跟主代理共用同一个对象
 
     // 生图统一按 png 落盘,所以 out_path 必须是 .png
     if (str::file_ext(out_path) != "png")
     {
-        return "错误:out_path 的扩展名必须是 .png";
+        return tool_fail("out_path 的扩展名必须是 .png");
     }
 
     // 输入图(可选):给了就是图生图。上限 3 张,只认 png/jpg/jpeg/webp ——
     // 别的格式要先解码再编码才发得出去,不值得,直接让调用方自己转
     constexpr std::size_t kMaxInputImages = 3;
     std::vector<adapter::ImageInput> inputs;
-    std::string e;
+    ToolResult e;
 
     const auto paths_it = j.find("image_paths");
     if (paths_it != j.end() && !paths_it->is_null())
     {
         if (!paths_it->is_array())
-            return "错误:image_paths 必须是字符串数组";
+            return tool_fail("image_paths 必须是字符串数组");
 
         if (paths_it->size() > kMaxInputImages)
         {
-            return "错误:image_paths 最多 " + std::to_string(kMaxInputImages) + " 张,当前给了 "
-                   + std::to_string(paths_it->size()) + " 张";
+            return tool_fail("image_paths 最多 " + std::to_string(kMaxInputImages) + " 张,当前给了 "
+                             + std::to_string(paths_it->size()) + " 张");
         }
 
         for (const auto& item : *paths_it)
         {
             if (!item.is_string())
-                return "错误:image_paths 里必须全是字符串路径";
+                return tool_fail("image_paths 里必须全是字符串路径");
 
             const std::string path = item.get<std::string>();
             const std::string ext = str::file_ext(path);
             if (ext != "png" && ext != "jpg" && ext != "jpeg" && ext != "webp")
             {
-                return "错误:输入图 " + path + " 的格式不支持,只能是 png / jpg / jpeg / webp";
+                return tool_fail("输入图 " + path + " 的格式不支持,只能是 png / jpg / jpeg / webp");
             }
 
             adapter::ImageInput input;
@@ -544,12 +544,12 @@ std::string ImageTool::generate_image(const std::string& argument,
     auto res = client.image_gen(req);
     if (!res)
     {
-        return "错误:生图请求失败: " + res.detail;
+        return tool_fail(res.err, "生图请求失败: " + res.detail);
     }
 
     if (res.value.images.empty())
     {
-        return "错误:生图响应里没有图片";
+        return tool_fail("生图响应里没有图片");
     }
 
     // 适配层已经按配置把 url 下载成字节、或把 base64 解好码,这里拿到的是能直接落盘的内容
@@ -558,7 +558,7 @@ std::string ImageTool::generate_image(const std::string& argument,
     // 认不出格式就不写盘 —— 那大概率不是图片,存下去只会变成垃圾文件
     const std::string real = sniff_image_format(bytes);
     if (real.empty())
-        return "错误:生图响应不是可识别的图片(png / jpg / webp)";
+        return tool_fail("生图响应不是可识别的图片(png / jpg / webp)");
 
     if (!write_bytes_atomic(out_path, bytes, e))
         return e;
@@ -583,21 +583,21 @@ std::string ImageTool::generate_image(const std::string& argument,
 
     if (!out.empty() && out.back() == '\n')
         out.pop_back();
-    return out;
+    return tool_ok(std::move(out));
 }
 
 // ---------------- 图像编辑 ----------------
 
-std::string ImageTool::image_info(const std::string& argument)
+ToolResult ImageTool::image_info(const std::string& argument)
 {
     json j;
-    std::string e;
+    ToolResult e;
     if (!parse_object(argument, j, e))
         return e;
 
     std::string path;
     if (!json_util::get_str(j, "path", path) || path.empty())
-        return err("缺少非空的字符串参数 path");
+        return tool_fail("缺少非空的字符串参数 path");
 
     Image img;
     if (!load_image(path, img, e))
@@ -618,13 +618,13 @@ std::string ImageTool::image_info(const std::string& argument)
 
     if (!out.empty() && out.back() == '\n')
         out.pop_back();
-    return out;
+    return tool_ok(std::move(out));
 }
 
-std::string ImageTool::image_convert(const std::string& argument)
+ToolResult ImageTool::image_convert(const std::string& argument)
 {
     json j;
-    std::string e;
+    ToolResult e;
     if (!parse_object(argument, j, e))
         return e;
 
@@ -639,14 +639,14 @@ std::string ImageTool::image_convert(const std::string& argument)
     if (!commit(img, t.out, e))
         return e;
 
-    return "已重新编码 " + t.in + " -> " + t.out + " (" + size_of(img) + ", "
-           + std::to_string(img.channels()) + " 通道)" + lossy_note(t.out);
+    return tool_ok("已重新编码 " + t.in + " -> " + t.out + " (" + size_of(img) + ", "
+                   + std::to_string(img.channels()) + " 通道)" + lossy_note(t.out));
 }
 
-std::string ImageTool::image_convert_rgba(const std::string& argument)
+ToolResult ImageTool::image_convert_rgba(const std::string& argument)
 {
     json j;
-    std::string e;
+    ToolResult e;
     if (!parse_object(argument, j, e))
         return e;
 
@@ -661,27 +661,28 @@ std::string ImageTool::image_convert_rgba(const std::string& argument)
     if (img.hasAlpha())
     {
         if (t.out == t.in)
-            return t.in + " 已经是 4 通道(含 alpha),未改动";
+            return tool_ok(t.in + " 已经是 4 通道(含 alpha),未改动");
         if (!commit(img, t.out, e))
             return e;
-        return "已另存 " + t.in + " -> " + t.out + " (" + size_of(img) + ", 4 通道,内容未变)";
+        return tool_ok("已另存 " + t.in + " -> " + t.out + " (" + size_of(img)
+                       + ", 4 通道,内容未变)");
     }
 
     if (!img.convertToRGBA())
     {
-        return err("补 alpha 失败(只支持 3 通道图,灰度/调色板图请先转成 RGB)");
+        return tool_fail("补 alpha 失败(只支持 3 通道图,灰度/调色板图请先转成 RGB)");
     }
     if (!commit(img, t.out, e))
         return e;
 
-    return "已补 alpha " + t.in + " -> " + t.out + " (" + size_of(img)
-           + ", 3 通道 -> 4 通道,alpha 全不透明)" + lossy_note(t.out);
+    return tool_ok("已补 alpha " + t.in + " -> " + t.out + " (" + size_of(img)
+                   + ", 3 通道 -> 4 通道,alpha 全不透明)" + lossy_note(t.out));
 }
 
-std::string ImageTool::image_crop(const std::string& argument)
+ToolResult ImageTool::image_crop(const std::string& argument)
 {
     json j;
-    std::string e;
+    ToolResult e;
     if (!parse_object(argument, j, e))
         return e;
 
@@ -696,11 +697,11 @@ std::string ImageTool::image_crop(const std::string& argument)
     if (!json_util::get_int(j, "x", x) || !json_util::get_int(j, "y", y)
         || !json_util::get_int(j, "w", w) || !json_util::get_int(j, "h", h))
     {
-        return err("需要整数参数 x / y / w / h(单位像素,原点在左上角)");
+        return tool_fail("需要整数参数 x / y / w / h(单位像素,原点在左上角)");
     }
     if (x < 0 || y < 0 || w <= 0 || h <= 0)
     {
-        return err("x / y 不能为负,w / h 必须大于 0");
+        return tool_fail("x / y 不能为负,w / h 必须大于 0");
     }
 
     Image img;
@@ -709,27 +710,27 @@ std::string ImageTool::image_crop(const std::string& argument)
 
     if (x > img.width() || y > img.height() || w > img.width() - x || h > img.height() - y)
     {
-        return err("裁剪区域超出图片范围(图片 " + size_of(img) + ",请求 x=" + std::to_string(x)
-                   + " y=" + std::to_string(y) + " w=" + std::to_string(w)
-                   + " h=" + std::to_string(h) + ")");
+        return tool_fail("裁剪区域超出图片范围(图片 " + size_of(img)
+                         + ",请求 x=" + std::to_string(x) + " y=" + std::to_string(y)
+                         + " w=" + std::to_string(w) + " h=" + std::to_string(h) + ")");
     }
 
     Image out = img.crop_new(x, y, w, h);
     if (out.empty())
-        return err("裁剪失败");
+        return tool_fail("裁剪失败");
 
     if (!commit(out, t.out, e))
         return e;
 
-    return "已裁剪 " + t.in + ": " + size_of(img) + " -> " + size_of(out)
-           + " (x=" + std::to_string(x) + " y=" + std::to_string(y) + " w=" + std::to_string(w)
-           + " h=" + std::to_string(h) + "),保存到 " + t.out + lossy_note(t.out);
+    return tool_ok("已裁剪 " + t.in + ": " + size_of(img) + " -> " + size_of(out) + " (x="
+                   + std::to_string(x) + " y=" + std::to_string(y) + " w=" + std::to_string(w)
+                   + " h=" + std::to_string(h) + "),保存到 " + t.out + lossy_note(t.out));
 }
 
-std::string ImageTool::image_resize(const std::string& argument)
+ToolResult ImageTool::image_resize(const std::string& argument)
 {
     json j;
-    std::string e;
+    ToolResult e;
     if (!parse_object(argument, j, e))
         return e;
 
@@ -743,12 +744,12 @@ std::string ImageTool::image_resize(const std::string& argument)
     const bool has_sy = j.contains("scale_y");
 
     if (has_w != has_h)
-        return err("w 和 h 必须同时给出");
+        return tool_fail("w 和 h 必须同时给出");
     if (has_sx != has_sy)
-        return err("scale_x 和 scale_y 必须同时给出");
+        return tool_fail("scale_x 和 scale_y 必须同时给出");
     if (has_w == has_sx)
     {
-        return err("参数二选一:w + h(指定像素尺寸),或 scale_x + scale_y(按比例)");
+        return tool_fail("参数二选一:w + h(指定像素尺寸),或 scale_x + scale_y(按比例)");
     }
 
     Image img;
@@ -762,9 +763,9 @@ std::string ImageTool::image_resize(const std::string& argument)
         int w = 0;
         int h = 0;
         if (!json_util::get_int(j, "w", w) || !json_util::get_int(j, "h", h))
-            return err("w / h 必须是整数");
+            return tool_fail("w / h 必须是整数");
         if (w <= 0 || h <= 0)
-            return err("w / h 必须大于 0");
+            return tool_fail("w / h 必须大于 0");
 
         out = img.resize_new(w, h);
         how = "固定尺寸";
@@ -775,28 +776,28 @@ std::string ImageTool::image_resize(const std::string& argument)
         double sy = 0.0;
         if (!json_util::get_num(j, "scale_x", sx) || !json_util::get_num(j, "scale_y", sy))
         {
-            return err("scale_x / scale_y 必须是数字");
+            return tool_fail("scale_x / scale_y 必须是数字");
         }
         if (sx <= 0.0 || sy <= 0.0)
-            return err("scale_x / scale_y 必须大于 0");
+            return tool_fail("scale_x / scale_y 必须大于 0");
 
         out = img.scale_new(static_cast<float>(sx), static_cast<float>(sy));
         how = "按比例 " + num(sx) + "x" + num(sy);
     }
 
     if (out.empty())
-        return err("缩放失败(目标尺寸需要落在 1-8192 之间)");
+        return tool_fail("缩放失败(目标尺寸需要落在 1-8192 之间)");
     if (!commit(out, t.out, e))
         return e;
 
-    return "已缩放 " + t.in + ": " + size_of(img) + " -> " + size_of(out) + " (" + how
-           + ",最近邻插值),保存到 " + t.out + lossy_note(t.out);
+    return tool_ok("已缩放 " + t.in + ": " + size_of(img) + " -> " + size_of(out) + " (" + how
+                   + ",最近邻插值),保存到 " + t.out + lossy_note(t.out));
 }
 
-std::string ImageTool::image_trim(const std::string& argument)
+ToolResult ImageTool::image_trim(const std::string& argument)
 {
     json j;
-    std::string e;
+    ToolResult e;
     if (!parse_object(argument, j, e))
         return e;
 
@@ -813,7 +814,7 @@ std::string ImageTool::image_trim(const std::string& argument)
     {
         if (!img.convertToRGBA())
         {
-            return err("裁边需要 alpha 通道,而这张图既不是 3 通道也不是 4 通道,无法自动补");
+            return tool_fail("裁边需要 alpha 通道,而这张图既不是 3 通道也不是 4 通道,无法自动补");
         }
         added_alpha = true;
     }
@@ -822,7 +823,7 @@ std::string ImageTool::image_trim(const std::string& argument)
     Image out = img.trim_new();
     if (out.empty())
     {
-        return err("裁边失败(整张图都是透明的,没有可保留的内容)");
+        return tool_fail("裁边失败(整张图都是透明的,没有可保留的内容)");
     }
 
     if (!commit(out, t.out, e))
@@ -834,13 +835,13 @@ std::string ImageTool::image_trim(const std::string& argument)
     msg += ",保存到 " + t.out;
     if (added_alpha)
         msg += "\n提示:原图没有 alpha,已自动补成 4 通道(alpha 全不透明)";
-    return msg + lossy_note(t.out);
+    return tool_ok(msg + lossy_note(t.out));
 }
 
-std::string ImageTool::image_remove_bg(const std::string& argument)
+ToolResult ImageTool::image_remove_bg(const std::string& argument)
 {
     json j;
-    std::string e;
+    ToolResult e;
     if (!parse_object(argument, j, e))
         return e;
 
@@ -857,26 +858,28 @@ std::string ImageTool::image_remove_bg(const std::string& argument)
     std::error_code ec;
     if (!fs::exists(encoding::to_path(model), ec))
     {
-        return err("找不到去背景模型 " + model + "(相对当前工作目录),请把 u2netp.onnx 放到该路径");
+        return tool_fail("找不到去背景模型 " + model
+                         + "(相对当前工作目录),请把 u2netp.onnx 放到该路径");
     }
 
     Image out = img.removeBackground_new();
     if (out.empty())
     {
-        return err("去背景失败(模型加载失败或推理出错),原图未改动");
+        return tool_fail("去背景失败(模型加载失败或推理出错),原图未改动");
     }
 
     if (!commit(out, t.out, e))
         return e;
 
-    return "已去背景 " + t.in + " -> " + t.out + " (" + size_of(out)
-           + ", 4 通道,背景已透明)\n建议再调 recognize_image 确认抠图效果" + lossy_note(t.out);
+    return tool_ok("已去背景 " + t.in + " -> " + t.out + " (" + size_of(out)
+                   + ", 4 通道,背景已透明)\n建议再调 recognize_image 确认抠图效果"
+                   + lossy_note(t.out));
 }
 
-std::string ImageTool::image_stitch(const std::string& argument)
+ToolResult ImageTool::image_stitch(const std::string& argument)
 {
     json j;
-    std::string e;
+    ToolResult e;
     if (!parse_object(argument, j, e))
         return e;
 
@@ -884,7 +887,7 @@ std::string ImageTool::image_stitch(const std::string& argument)
     std::string out_path;
     if (!json_util::get_str(j, "out_path", out_path) || out_path.empty())
     {
-        return err("缺少非空的字符串参数 out_path(图集是新文件,不会自动覆盖某张输入图)");
+        return tool_fail("缺少非空的字符串参数 out_path(图集是新文件,不会自动覆盖某张输入图)");
     }
 
     std::vector<FrameSpec> specs;
@@ -901,20 +904,20 @@ std::string ImageTool::image_stitch(const std::string& argument)
 
         Image img;
         if (!img.load(s.path))
-            return err(at + " 无法读取: " + s.path);
+            return tool_fail(at + " 无法读取: " + s.path);
 
         if (s.has_rect)
         {
             if (s.x > img.width() || s.y > img.height() || s.w > img.width() - s.x
                 || s.h > img.height() - s.y)
             {
-                return err(at + " 的矩形超出图片范围(图片 " + size_of(img)
-                           + ",请求 x=" + std::to_string(s.x) + " y=" + std::to_string(s.y)
-                           + " w=" + std::to_string(s.w) + " h=" + std::to_string(s.h) + ")");
+                return tool_fail(at + " 的矩形超出图片范围(图片 " + size_of(img)
+                                 + ",请求 x=" + std::to_string(s.x) + " y=" + std::to_string(s.y)
+                                 + " w=" + std::to_string(s.w) + " h=" + std::to_string(s.h) + ")");
             }
             Image cropped = img.crop_new(s.x, s.y, s.w, s.h);
             if (cropped.empty())
-                return err(at + " 裁剪失败");
+                return tool_fail(at + " 裁剪失败");
             img = std::move(cropped);
         }
         frames.push_back(std::move(img));
@@ -935,9 +938,9 @@ std::string ImageTool::image_stitch(const std::string& argument)
     if (j.contains("channels"))
     {
         if (!json_util::get_int(j, "channels", channels))
-            return err("参数 channels 必须是整数");
+            return tool_fail("参数 channels 必须是整数");
         if (channels != 3 && channels != 4)
-            return err("参数 channels 只能是 3 或 4");
+            return tool_fail("参数 channels 只能是 3 或 4");
     }
 
     // ---- 单帧格子尺寸:没指定就取所有帧里最大的 ----
@@ -963,8 +966,8 @@ std::string ImageTool::image_stitch(const std::string& argument)
     }
     if (frame_w > kMaxDim || frame_h > kMaxDim)
     {
-        return err("单帧格子尺寸超过上限 " + std::to_string(kMaxDim) + "(请求 "
-                   + std::to_string(frame_w) + "x" + std::to_string(frame_h) + ")");
+        return tool_fail("单帧格子尺寸超过上限 " + std::to_string(kMaxDim) + "(请求 "
+                         + std::to_string(frame_w) + "x" + std::to_string(frame_h) + ")");
     }
 
     // ---- 网格:行列只给一个就推另一个,都不给就取接近正方形的排布 ----
@@ -975,7 +978,7 @@ std::string ImageTool::image_stitch(const std::string& argument)
     if (!opt_int(j, "cols", cols, e))
         return e;
     if (rows < 0 || cols < 0)
-        return err("参数 rows / cols 不能为负");
+        return tool_fail("参数 rows / cols 不能为负");
 
     if (rows == 0 && cols == 0)
     {
@@ -991,21 +994,22 @@ std::string ImageTool::image_stitch(const std::string& argument)
         cols = (n + rows - 1) / rows;
     }
     if (rows <= 0 || cols <= 0)
-        return err("无法确定网格行列数");
+        return tool_fail("无法确定网格行列数");
     if (rows > 4096 || cols > 4096)
-        return err("参数 rows / cols 超过上限 4096");
+        return tool_fail("参数 rows / cols 超过上限 4096");
     if (rows * cols < n)
     {
-        return err("网格放不下:rows*cols=" + std::to_string(rows * cols) + " 小于帧数 "
-                   + std::to_string(n) + ",请调大 rows 或 cols");
+        return tool_fail("网格放不下:rows*cols=" + std::to_string(rows * cols) + " 小于帧数 "
+                         + std::to_string(n) + ",请调大 rows 或 cols");
     }
 
     const long long merged_w = static_cast<long long>(cols) * frame_w;
     const long long merged_h = static_cast<long long>(rows) * frame_h;
     if (merged_w > kMaxDim || merged_h > kMaxDim)
     {
-        return err("拼出来的图集是 " + std::to_string(merged_w) + "x" + std::to_string(merged_h)
-                   + ",超过单图上限 " + std::to_string(kMaxDim) + ";请缩小单帧格子或减少行列");
+        return tool_fail("拼出来的图集是 " + std::to_string(merged_w) + "x"
+                         + std::to_string(merged_h) + ",超过单图上限 " + std::to_string(kMaxDim)
+                         + ";请缩小单帧格子或减少行列");
     }
 
     // ---- 其余可调参数 ----
@@ -1024,23 +1028,23 @@ std::string ImageTool::image_stitch(const std::string& argument)
     {
         auto it = j.find("auto_trim");
         if (!it->is_boolean())
-            return err("参数 auto_trim 必须是 true 或 false");
+            return tool_fail("参数 auto_trim 必须是 true 或 false");
         auto_trim = it->get<bool>();
     }
 
     // ---- 拼 ----
     ImageStitcher st(rows, cols, frame_w, frame_h, channels);
     if (!st.setFillRatio(fill))
-        return err("参数 fill_ratio 非法");
+        return tool_fail("参数 fill_ratio 非法");
     if (!st.setPivot(pivot_x, pivot_y))
-        return err("参数 pivot_x / pivot_y 必须在 0 到 1 之间");
+        return tool_fail("参数 pivot_x / pivot_y 必须在 0 到 1 之间");
     st.setAutoTrim(auto_trim);
 
     for (int i = 0; i < n; ++i)
     {
         if (!st.addImage(frames[static_cast<std::size_t>(i)]))
         {
-            return err("frames[" + std::to_string(i) + "] 加入图集失败(通道数不匹配)");
+            return tool_fail("frames[" + std::to_string(i) + "] 加入图集失败(通道数不匹配)");
         }
     }
 
@@ -1052,7 +1056,7 @@ std::string ImageTool::image_stitch(const std::string& argument)
     {
         std::error_code ignored;
         fs::remove(encoding::to_path(tmp), ignored);
-        return err("拼接失败(合并尺寸超限或写入临时文件失败)");
+        return tool_fail("拼接失败(合并尺寸超限或写入临时文件失败)");
     }
     if (!promote(tmp, out_path, e))
         return e;
@@ -1070,5 +1074,5 @@ std::string ImageTool::image_stitch(const std::string& argument)
     {
         msg += "\n提示:末尾有 " + std::to_string(empty_cells) + " 个空格子(已填背景色)";
     }
-    return msg + lossy_note(out_path);
+    return tool_ok(msg + lossy_note(out_path));
 }

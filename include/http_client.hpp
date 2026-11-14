@@ -30,6 +30,10 @@ struct Response
     std::string body;
     long long cost_ms = 0;
     long long first_byte_ms = -1;  // 首字节耗时,-1 表示一个字节都没收到
+
+    // 响应头,名字统一转小写,值去掉首尾空白。重定向只保留最后一段。
+    // MCP 的 Mcp-Session-Id 就在这里面,没有它 Streamable HTTP 连不上
+    std::vector<std::pair<std::string, std::string>> headers;
 };
 
 // 发一次 POST。传输失败返回 ok=false,不抛异常。

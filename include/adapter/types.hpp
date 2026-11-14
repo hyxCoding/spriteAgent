@@ -1,5 +1,6 @@
 #pragma once
 
+#include <json.hpp>
 #include <string>
 #include <utility>
 #include <vector>
@@ -28,6 +29,10 @@ enum class Err
     Server,       // 5xx，服务端问题，可以重试
     BadResponse,  // 不是 JSON、缺字段、200 里带 error 体
     Unsupported,  // 当前协议没有这个能力
+    // 工具自身失败:参数不对、文件不存在、外部条件不满足。
+    // 和上面几项互不重叠 —— 工具内部调协议层失败时应当原样带上底层的 Err
+    // (key 错了就是 Auth),只有工具自己的判断才用这个
+    ToolFailed,
 };
 
 // 统一返回包。项目里不抛异常，所有失败都走这里。
@@ -64,15 +69,16 @@ struct Usage
     bool valid = false;
 };
 
-// 工具声明。parameters 是 JSON Schema 原文(字符串)，与协议无关；
+// 工具声明。parameters 是已解析好的 JSON Schema，与协议无关；
 // 各协议自己包成 {type:"function",...} / {name,input_schema} / functionDeclarations。
-// Tools::get_tool_info() 返回的就是这个类型的数组(tools.hpp 里以 ToolInfos 别名对外)，
-// Agent 原样交给 ChatRequest::tools，中间不做任何转换
+// Tools::get_tools() 返回的就是这个类型的数组(tools.hpp 里以 ToolInfos 别名对外)，
+// Agent 原样交给 ChatRequest::tools，中间不做任何转换。
+// 存 JSON 而不是文本：以前每次请求都要 parse 一遍，而且写错时协议层只能静默跳过
 struct ToolSpec
 {
     std::string name;
     std::string description;
-    std::string parameters;
+    nlohmann::json parameters;
 };
 
 // ---------- 文本对话 ----------
