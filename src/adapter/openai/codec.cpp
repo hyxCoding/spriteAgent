@@ -16,9 +16,8 @@ namespace
 {
 
 // ---------- 解析 content ----------
-// 标准写法是字符串；有的实现(以及开了多模态的历史)会写成 part 数组。
-// 数组里只认 text part，图片/音频 part 直接丢掉 —— 图片数据不进上下文，
-// 需要看图时是工具另外发起一次 vision 调用。
+// 标准写法是字符串,有的实现会写成 part 数组。数组里只认 text part,
+// 图片 / 音频 part 丢掉 —— 需要看图时是工具另发一次 vision 调用
 bool parse_content(const json& j, std::string& out)
 {
     out.clear();

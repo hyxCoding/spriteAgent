@@ -9,6 +9,7 @@
 #include "tools/image_tool.hpp"
 #include "tools/io_tools.hpp"
 #include "tools/shell_tool.hpp"
+#include "tools/tool_context.hpp"
 
 namespace
 {
@@ -91,9 +92,8 @@ const std::vector<std::shared_ptr<const ToolEntry>>& builtin_templates()
             R"({"type":"object","properties":{"path":{"type":"string","description":"本地图片文件路径"},"requirement":{"type":"string","description":"图片处理要求,例如描述图片内容或识别其中的文字"}},"required":["path","requirement"]})",
             ImageTool::recognize_image));
 
-        // 生图和识图都是"单轮多模态、用完即弃",区别只是一个进图出文、一个出图。
-        // 生成结果直接落盘,图片数据不进上下文,上下文里只留 out_path。
-        // 用不用它由任务复杂度决定 —— 这条判断以前写在系统提示词里,现在跟着工具走
+        // 生图和识图都是单轮多模态、用完即弃:结果直接落盘,上下文里只留 out_path。
+        // 用不用它由任务复杂度决定 —— 元素多、要具体构图时才用
         out.push_back(make_entry(
             "generate_image",
             "生成或修改图片并保存到本地。给了 image_paths 就是图生图(按这些图改或参考),"
@@ -104,8 +104,7 @@ const std::vector<std::shared_ptr<const ToolEntry>>& builtin_templates()
             ImageTool::generate_image));
 
         // ---------- 图像编辑 ----------
-        // 全部约定:省略 out_path 就覆盖 path;覆盖前建议先用 run_shell 复制一份备份。
-        // 这些工具只做"调 Image 方法 + 写盘",不做任何算法。
+        // 省略 out_path 就覆盖 path;这些工具只做"调 Image 方法 + 写盘",不做算法
         out.push_back(make_entry(
             "image_info",
             "读取图片的尺寸、通道数、格式和文件大小,不修改文件。裁剪/"

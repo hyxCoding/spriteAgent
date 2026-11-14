@@ -53,10 +53,8 @@ bool msg::role_from_string(const std::string& s, Role& out)
     return false;
 }
 
-// 对话历史的落盘格式：msg::Message 的直译，纯文本。
-//   * 不出现 content / parts / image_url 这类某个协议的说法；
-//   * 不存图片、音频的数据 —— 上下文里本来就只有文字；
-//   * 因此换协议、换模型，之前存的历史文件照样读得回来。
+// 对话历史的落盘格式:msg::Message 的直译,纯文本。
+// 不含协议字段,不存图片 / 音频数据,所以换协议换模型后老文件照样读得回来。
 namespace
 {
 

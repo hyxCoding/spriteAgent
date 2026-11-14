@@ -38,8 +38,7 @@ bool looks_like_sse(const std::string& content_type, const std::string& body)
 }
 
 // 从一整段 SSE 文本里挑出 id 匹配的那条响应。
-// 服务端可能先推一条 notifications/message 再推响应,所以必须逐块筛,不能直接
-// 拿第一个 data 去 parse
+// 服务端可能先推 notifications/message 再推响应,必须逐块筛
 bool pick_sse_response(const std::string& body, int want_id, json& out)
 {
     std::size_t pos = 0;

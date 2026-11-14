@@ -11,8 +11,7 @@
 // NOMINMAX:windows.h 默认把 min/max 定义成宏,会污染后面的标准头。
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
-// wincrypt.h 用到 windows.h 里的类型,必须排在它后面;但字母序会把 wincrypt
-// 排到 windows 前面,所以这一段关掉 include 重排。
+// wincrypt.h 依赖 windows.h 的类型,必须排在它后面;字母序会反过来,故关掉重排。
 // clang-format off
 #include <openssl/err.h>
 #include <openssl/ssl.h>
@@ -95,10 +94,9 @@ size_t on_header(char* ptr, size_t size, size_t nmemb, void* userdata)
 }
 
 #ifdef _WIN32
-// curl 用 OpenSSL 后端时不读 Windows 系统证书存储,只认 CURLOPT_CAINFO 指向的
-// bundle 文件,而本项目的 OpenSSL 包里没有 cacert.pem。不补这一步,握手时一个
-// 可信根都没有,所有 HTTPS 请求都会失败在 CURLE_PEER_FAILED_VERIFICATION(60)。
-// 回调时机是 curl 建好 SSL_CTX、握手之前,把系统 ROOT store 的证书逐张灌进去。
+// curl + OpenSSL 后端不读 Windows 证书存储,只认 CURLOPT_CAINFO 指向的 bundle,
+// 而本项目的 OpenSSL 包里没有 cacert.pem。这里在握手前把系统 ROOT store 逐张灌进去,
+// 否则所有 HTTPS 都会失败在 CURLE_PEER_FAILED_VERIFICATION(60)。
 CURLcode load_windows_ca(CURL* /*curl*/, void* ssl_ctx, void* /*userptr*/)
 {
     auto* ctx = static_cast<SSL_CTX*>(ssl_ctx);
@@ -172,9 +170,8 @@ http::Response perform(const http::Request& req, bool use_post)
         }
     }
 
-    // curl 对超过 1024 字节的 POST 会自动加 "Expect: 100-continue" 并等最多 1 秒,
-    // 不少网关/WAF 处理不当会直接断连。空值头是 curl 官方的禁用写法:整条不发。
-    // GET 没有请求体,不存在这个问题,不加
+    // POST 超过 1024 字节时 curl 会自动加 "Expect: 100-continue" 并等 1 秒,
+    // 不少网关处理不当会直接断连。空值头是官方的禁用写法
     if (use_post && !append("Expect:"))
     {
         curl_slist_free_all(headers);

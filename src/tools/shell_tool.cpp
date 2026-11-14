@@ -16,8 +16,7 @@ constexpr int kMinTimeoutMs = 1000;
 constexpr int kMaxTimeoutMs = 600000;
 
 // 把执行结果拼成模型能读的文本。
-// 被拒和超时算失败(Result 的 err 非 Ok),非零退出码不算 —— 那是有信息量的正常结果,
-// 由模型自己判断要不要重试
+// 被拒和超时算失败;非零退出码不算 —— 那是有信息量的正常结果,由模型判断要不要重试
 ToolResult format_result(const CmdResult& r, int timeout_ms)
 {
     if (r.denied)

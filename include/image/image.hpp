@@ -3,18 +3,14 @@
 #include <cstdlib>
 #include <memory>
 #include <string>
-#include <utility>
 #include <vector>
-
-class ImageStitcher;
 
 class Image
 {
    public:
     friend class ImageStitcher;
 
-    // 单边像素上限。对外公开:工具层校验参数时要用同一个数,
-    // 以前在 image_tool.cpp 里另抄了一份 8192,两边改一处就不同步了
+    // 单边像素上限,工具层校验参数时共用同一个数
     static constexpr int MAX_IMAGE_DIMENSION = 8192;
 
     Image();
@@ -26,12 +22,12 @@ class Image
     Image& operator=(const Image& other);
     Image& operator=(Image&& other) noexcept;
 
-    // 直接写像素到文件。格式按扩展名选(png/jpg/bmp/tga),认不出按 png
+    // 直接写像素到文件,格式按扩展名选(png/jpg/bmp/tga),认不出按 png
     static bool
     save(int w, int h, int channels, const unsigned char* data, const std::string& path);
 
     // 去背景模型路径,默认 "models/u2netp.onnx"(相对工作目录)。
-    // 必须在第一次 removeBackground 之前调用才生效
+    // 必须在第一次 removeBackground 之前调用
     static void set_model_path(const std::string& path);
     static std::string model_path();
 
@@ -59,10 +55,10 @@ class Image
         return !m_is_valid;
     }
 
-    bool resize(int w, int h);                 // 改尺寸(最近邻,像素风要的就是这个)
+    bool resize(int w, int h);                 // 最近邻,像素风要的就是这个
     bool crop(int x, int y, int w, int h);     // 裁剪
     bool scale(float scale_x, float scale_y);  // 按比例缩放
-    bool removeBackground();                   // 去背景,3 通道会自动补成 4 通道
+    bool removeBackground();                   // 去背景,3 通道自动补成 4 通道
     bool trim();                               // 按 alpha 裁掉四周空白,要求 4 通道
     bool convertToRGBA();                      // 3 通道 -> 4 通道(alpha 全 255)
 

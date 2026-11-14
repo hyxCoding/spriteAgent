@@ -34,9 +34,8 @@ bool read_line(std::string& out)
     DWORD mode = 0;
     if (h != nullptr && h != INVALID_HANDLE_VALUE && GetConsoleMode(h, &mode) != 0)
     {
-        // 真控制台(含 ConPTY 伪控制台):conhost 的输入缓冲区本来就是 UTF-16,
-        // 直接取原件,不经过"代码页 → ANSI 字节"那一步。
-        // 这样 chcp 是 936 还是 65001、系统 ACP 是多少,都影响不到这里
+        // 真控制台(含 ConPTY):输入缓冲区本来就是 UTF-16,直接取原件,
+        // 不经过"代码页 -> ANSI 字节",chcp 和系统 ACP 都影响不到
         std::wstring line;
         wchar_t buf = 0;
         bool eof = false;

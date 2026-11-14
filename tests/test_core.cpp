@@ -1,24 +1,12 @@
 // ============================================================================
 // 后端模块测试(googletest)
 //
-// 覆盖范围:纯逻辑 + 本地文件 I/O + 图像像素运算。
-// 不覆盖:网络(llm_client)、模型推理(removeBackground)、Agent::run、
-//         控制台输入(read_line)、main.cpp 的显示逻辑。
+// 覆盖:纯逻辑、本地文件 I/O、图像像素运算。
+// 不覆盖:网络、模型推理、Agent::run、控制台输入。
 //
-// 链接要求(测试目标需要和主程序看到同样的东西):
-//   * 源文件:encoding.cpp message.cpp shell_policy.cpp io_tools.cpp
-//             image.cpp image_stitcher.cpp image_tool.cpp tools.cpp
-//             calculator.cpp agent.cpp http_client.cpp llm_client.cpp
-//     (tools.cpp 不再依赖 agent,但 image_tool.cpp 通过 ToolContext 用到 llm_client,
-//      所以这几个必须一起链)
-//   * include:third_party/stb、nlohmann_json、onnxruntime、curl、openssl
-//   * 链接库:onnxruntime、libcurl、libssl、libcrypto、ws2_32、crypt32
-//
-// 关于 <stb_image.h>:这里只取声明,不定义 STB_IMAGE_IMPLEMENTATION ——
-// 实现已经在 src/image/image.cpp 里,重复定义会撞符号。
-// 测试里用它读回像素,因为 Image 没有对外的像素访问器。
-//
-// 所有文件都落在各自的临时目录里,测试结束时整个删掉,不污染工作目录。
+// <stb_image.h> 只取声明,不定义 STB_IMAGE_IMPLEMENTATION ——
+// 实现已在 src/image/image.cpp 里,重复定义会撞符号。
+// 临时文件落在各自目录,测试结束整个删掉。
 // ============================================================================
 
 #include <gtest/gtest.h>
@@ -43,6 +31,7 @@
 #include "tools/image_tool.hpp"
 #include "tools/io_tools.hpp"
 #include "tools/shell_policy.hpp"
+#include "tools/tool_context.hpp"
 #include "tools/tools.hpp"
 
 using nlohmann::json;

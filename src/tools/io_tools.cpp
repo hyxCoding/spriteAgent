@@ -4,8 +4,6 @@
 #include <exception>
 #include <filesystem>
 #include <fstream>
-#include <iterator>
-#include <json.hpp>
 #include <string>
 #include <system_error>
 #include <utility>
@@ -42,9 +40,8 @@ std::string pad_no(std::size_t n, std::size_t width)
     return s;
 }
 
-// 按文件自己的换行风格归一化片段:CRLF 文件里 \n 补成 \r\n,LF 文件里 \r\n 压成 \n。
-// read_file 显示时会把行尾 \r 剥掉,模型给的多行片段只有 \n,
-// 不归一化的话,CRLF 文件上的跨行替换永远匹配不到。
+// 按文件自己的换行风格归一化:CRLF 文件里 \n 补成 \r\n,LF 文件里 \r\n 压成 \n。
+// read_file 会剥掉行尾 \r,模型给的多行片段只有 \n,不归一化就匹配不到
 std::string normalize_eol(const std::string& s, bool crlf)
 {
     std::string out;

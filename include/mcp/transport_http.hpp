@@ -6,10 +6,9 @@
 #include "mcp/mcp_types.hpp"
 #include "mcp/transport.hpp"
 
-// Streamable HTTP(2025-03-26):一个端点,POST JSON-RPC,响应可能是
-// application/json 也可能是 text/event-stream。
-// 旧的 GET /sse 那套没做 —— 它要一条常驻长连接,和现在"攒完整 body 才返回"的
-// http 层不兼容,而且已经被规范废弃
+// Streamable HTTP(2025-03-26):一个端点,POST JSON-RPC,
+// 响应可能是 application/json 也可能是 text/event-stream。
+// 旧的 GET /sse 没做 —— 它要一条常驻长连接,且已被规范废弃
 namespace mcp
 {
 

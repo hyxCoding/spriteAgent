@@ -11,7 +11,7 @@ enum class ShellVerdict
     Ask,
 };
 
-// 只管"允不允许",和执行完全解耦:规则可配置、实现可替换、能单独测
+// 只管"允不允许",和执行完全解耦:规则可配置、能单独测。
 // 注意:这是粗筛(小写子串匹配),不是沙箱
 class ShellPolicy
 {
@@ -20,7 +20,6 @@ class ShellPolicy
 
     ShellVerdict check(const std::string& cmd) const;
 
-    // 规则可增可清,方便按场景替换
     void add_deny(std::string pattern);
     void add_ask(std::string pattern);
     void clear();

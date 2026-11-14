@@ -6,6 +6,7 @@
 #include <utility>
 
 #include "common/json_util.hpp"
+#include "mcp/mcp_client.hpp"
 #include "mcp/transport_http.hpp"
 
 namespace mcp
@@ -69,6 +70,9 @@ McpRegistry& McpRegistry::instance()
     static McpRegistry registry;
     return registry;
 }
+
+// 定义在这里,Entry 里的 unique_ptr<McpClient> 才能见到完整类型
+McpRegistry::~McpRegistry() = default;
 
 bool McpRegistry::load(const std::string& path)
 {
@@ -258,9 +262,8 @@ void McpRegistry::rebuild_entries()
         e->description = t.description;
         e->parameters = t.parameters;
 
-        // 只捕获注册名,不捕获 client:server 停用 / reload 之后,
-        // call() 在索引里查不到这个名字,自然返回失败。
-        // 捕获 client 指针会绕过这层判断,打到已经脱管的连接上
+        // 只捕获注册名,不捕获 client:server 停用 / reload 后 call() 查不到这个名字,
+        // 自然返回失败。捕获 client 指针会绕过这层判断,打到已脱管的连接上
         const std::string registered = t.name;
         e->fn = [registered](const std::string& args, ToolContext&)
         { return McpRegistry::instance().call(registered, args); };

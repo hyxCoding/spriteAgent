@@ -51,9 +51,8 @@ class OpenAIImageGen final : public IImageGen
         if (!req.background.empty())
             body["background"] = req.background;
 
-        // 图生图:输入图转成 data URL 塞进 image 字段。单图发字符串、多图发数组 ——
-        // 这是兼容层最常见的形状。官方 OpenAI 的图生图走 multipart /images/edits,
-        // 不在这个端点上,所以那种实现当前不支持
+        // 图生图:输入图转 data URL 塞进 image 字段,单图发字符串、多图发数组。
+        // 官方 OpenAI 的图生图走 multipart /images/edits,不在这个端点上
         if (!req.images.empty())
         {
             if (req.images.size() == 1)

@@ -22,9 +22,8 @@ constexpr std::size_t kMaxToolText = 32 * 1024;
 constexpr int kMaxToolPages = 20;
 
 // tools/call 的结果归一化成一段文本。
-// 图片 / 音频不塞 base64 —— 一张图几百 KB,进上下文既没用又贵,只写一句说明。
-// is_error 由调用方带出去映射成 Err::ToolFailed:前缀 "错误:" 由 Agent 统一加,
-// 这里不再自己拼(拼了就等于把失败状态编码进文本,和内置工具两套判断)
+// 图片 / 音频不塞 base64 —— 进上下文既没用又贵,只写一句说明。
+// is_error 由调用方映射成 Err::ToolFailed,"错误:" 前缀由 Agent 统一加
 std::string normalize_result(const json& result, bool& is_error)
 {
     std::string text;

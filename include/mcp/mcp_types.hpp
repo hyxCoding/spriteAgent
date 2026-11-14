@@ -5,14 +5,14 @@
 #include <utility>
 #include <vector>
 
-// MCP 这边的纯数据类型。不碰传输、不碰 JSON-RPC,只描述"配了什么"和"拿到了什么"
+// MCP 的纯数据类型:只描述"配了什么"和"拿到了什么",不碰传输和 JSON-RPC
 namespace mcp
 {
 
 enum class TransportKind
 {
     Http,   // Streamable HTTP(本期)
-    Stdio,  // 起子进程(以后加,配置字段已经预留)
+    Stdio,  // 起子进程(以后加,配置字段已预留)
 };
 
 // 一个 server 的连接状态。Failed 不会自动重试,要 /mcp enable 或 /mcp reload
@@ -59,8 +59,8 @@ struct ServerConfig
     std::vector<std::pair<std::string, std::string>> env;
 };
 
-// 一个 MCP 工具。name 是服务端原名,调用时传的是它;
-// 给模型看的注册名(mcp__server__tool)由 registry 统一算,不在这里重复存一份
+// 一个 MCP 工具。name 是服务端原名,调用时传它;
+// 给模型看的注册名(mcp__server__tool)由 registry 统一算,不重复存
 struct ToolDef
 {
     std::string name;

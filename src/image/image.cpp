@@ -589,9 +589,8 @@ bool Image::rembg()
         if (!mask)
             return false;
 
-        // u2net 输出是 sigmoid 之后的 0-1,直接 clamp 就是对的。
-        // min-max 拉伸会把最小值强行拉到 0 —— 前景占满画面时边缘会凭空变透明。
-        // 只有换成输出 logits 的模型才需要兜底拉伸
+        // u2net 输出是 sigmoid 后的 0-1,直接 clamp 即可。
+        // min-max 拉伸会把最小值拉到 0,前景占满画面时边缘会凭空变透明
         float lo = mask[0];
         float hi = mask[0];
         for (int i = 1; i < pixels; ++i)

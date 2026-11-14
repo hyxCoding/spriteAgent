@@ -5,9 +5,9 @@
 #include <utility>
 
 #include "common/http_client.hpp"
+#include "common/json_util.hpp"
 #include "common/str_util.hpp"
 #include "common/text.hpp"
-#include "common/json_util.hpp"
 
 using nlohmann::json;
 

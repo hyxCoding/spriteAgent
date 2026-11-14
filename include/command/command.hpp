@@ -15,7 +15,7 @@ enum class Result
     Exit,        // 要求退出
 };
 
-// 解析并执行一条命令。对外只需要这一个入口。
+// 解析并执行一条命令。对外只需要这一个入口
 Result handle(const std::string& input, Agent& agent);
 
 }  // namespace Command

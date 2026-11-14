@@ -5,12 +5,11 @@
 
 #include "common/result.hpp"
 
-// 一条传输。上层(McpClient)只认下面四个动作,不知道对面是 HTTP 还是子进程。
+// 一条传输。上层只认下面四个动作,不知道对面是 HTTP 还是子进程。
 //
-// request 的入参是**已经带 id 的完整 JSON-RPC 报文**,返回的也是完整响应报文
-// (可能带 error)。为什么不在这里直接把 result 掏出来:JSON-RPC 的 error 是
-// "协议层成功、业务层失败",和网络超时不是一类东西,混进同一个 Result 就分不清
-// 该重试还是该报错
+// request 收的是**已带 id 的完整 JSON-RPC 报文**,返回的也是完整响应报文(可能带 error)。
+// 不在这里把 result 掏出来:JSON-RPC 的 error 是"协议层成功、业务层失败",
+// 和网络超时分不清该重试还是该报错
 namespace mcp
 {
 

@@ -1,17 +1,14 @@
 #include <exception>
 #include <fstream>
 #include <iostream>
-#include <utility>
 
 #include "agent.hpp"
 #include "command/command.hpp"
 #include "common/encoding.hpp"
 #include "common/str_util.hpp"
-#include "config.hpp"
 #include "json.hpp"
 #include "llm_client.hpp"
 #include "mcp/mcp_registry.hpp"
-#include "message/message.hpp"
 
 int main()
 {
@@ -37,17 +34,14 @@ int main()
             }
         });
 
-    // 三个外部模型默认都跟随当前对话客户端,不用显式设。想让识图 / 生图走别的模型
-    // (视觉模型、绘图模型常常和对话模型不是同一个),单独 set 一个即可。
-    // 这里原来直接取 clients()[4],客户端不足 5 条就越界,顺手补个兜底
+    // 三个外部模型默认跟随当前对话客户端;识图 / 生图常要换模型,单独 set 一个。
+    // 客户端不足 5 条时跳过,避免越界
     if (agent.client_count() > 4)
     {
         agent.set_image_gen_client(agent.clients()[4]);
     }
 
-    // MCP 工具现在直接进 Agent 自己的工具表(见 Agent::refresh_tools),
-    // 不再需要往 Agent 上装分派钩子。文件不存在 = 没配 MCP,是正常状态;
-    // 只有内容坏了才提示
+    // 文件不存在 = 没配 MCP,属正常;只有内容坏了才提示
     if (!mcp::McpRegistry::instance().load("mcp.json"))
     {
         std::cout << "[警告] " << mcp::McpRegistry::instance().load_error() << "\n";

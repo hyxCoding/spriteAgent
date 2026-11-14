@@ -3,12 +3,13 @@
 #include <fstream>
 #include <utility>
 
-#include "adapter/adapter.hpp"
+#include "adapter/llm_types.hpp"
 #include "common/encoding.hpp"
 #include "common/json_util.hpp"
 #include "common/text.hpp"
 #include "mcp/mcp_registry.hpp"
 #include "message/message.hpp"
+#include "tools/tool_context.hpp"
 #include "tools/tools.hpp"
 
 using json = nlohmann::json;
@@ -22,13 +23,10 @@ constexpr int kMaxSubagentDepth = 1;
 
 }  // namespace
 
-// 压缩上下文:system 原样保留,中间一段交给当前模型压成摘要。
-// 按先后顺序挑一种策略,命中即止:
-//   1) 对话轮次 > kKeepRounds        -> 保留最近 kKeepRounds 轮 user 起的原文,压缩更早的;
-//   2) 轮次不足但工具调用 > kKeepTools -> 保留最近 kKeepTools 次工具调用及其结果,
-//                                      当前那条 user 指令单独保住,只压工具往返;
-//   3) 两者都不满足                   -> 说明体积来自若干条极长的工具调用/结果,
-//                                      把整段历史压成摘要,只留最后一条 user 当落脚点。
+// 压缩上下文:system 原样保留,中间一段交给当前模型压成摘要。按顺序命中即止:
+//   1) 轮次超过 kKeepRounds   -> 保留最近几轮 user 起的原文,压缩更早的;
+//   2) 工具调用超过 kKeepTools -> 保留最近几次往返,当前那条 user 指令单独保住;
+//   3) 都不满足               -> 整段压成摘要,只留最后一条 user 当落脚点。
 void Agent::compact_context(std::vector<msg::Message>& msgs)
 {
     // 0) 没有可用客户端或索引越界,什么都不做
@@ -231,10 +229,8 @@ bool Agent::load_config(const std::string& path)
     {
         LLMClient client;
 
-        // 先把整份配置收进容器,再把下面显式消费的字段摘掉 —— 剩下的就是"我们不认识、
-        // 但要原样发出去"的可选字段。它们和必填字段在 config.json 里是同级的,不额外套一层。
-        // 摘漏一个不会静默出错:那个字段会和请求体自带字段重名,被 Wire 的重名检查拦住。
-        // 清单放在 config.hpp 里,和字段定义挨着,加字段时不会漏
+        // 整份配置收进 extra_body,再摘掉显式消费的字段,剩下的原样发出去。
+        // 摘漏了不会静默出错:重名字段会被 Wire 的重名检查拦住
         client.config.extra_body = c;
         for (const char* key : LLMConfig::consumed_keys())
             client.config.extra_body.erase(key);
@@ -341,9 +337,7 @@ ToolContext Agent::make_tool_context()
 {
     ToolContext ctx;
 
-    // 三个外部模型默认跟随当前对话客户端。set_* 过的用覆盖值。
-    // 以前是 Tools 单例里 set_provider([&agent]{ return agent.current_client(); }),
-    // 等于让全局对象持有对栈上 Agent 的引用
+    // 三个外部模型默认跟随当前对话客户端,set_* 过的用覆盖值
     const LLMClient current = current_client();
     ctx.subagent_client = m_subagent_client.value_or(current);
     ctx.vision_client = m_vision_client.value_or(current);

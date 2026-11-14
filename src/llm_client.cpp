@@ -1,14 +1,14 @@
 #include "llm_client.hpp"
 
 #include <cstddef>
-#include <string>
+
+#include "adapter/factory.hpp"
 
 namespace
 {
 
-// 服务端没给 usage 时的兜底：按消息文本字节数粗估。
-// 中文一个字 3 字节、英文一个词约 4-5 字节，除 2 是个粗糙但方向对的近似，
-// 只用来判断"该不该压缩"，不参与计费
+// 服务端没给 usage 时的兜底:按消息文本字节数粗估。
+// 中文一字 3 字节、英文一词约 4-5 字节,除 2 只用来判断该不该压缩,不参与计费
 std::size_t rough_tokens(const adapter::ChatRequest& req)
 {
     if (req.messages == nullptr)

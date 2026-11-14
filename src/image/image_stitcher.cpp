@@ -122,8 +122,7 @@ bool ImageStitcher::stitch(const std::string& path)
     const std::size_t count = std::min(m_images.size(), static_cast<std::size_t>(m_image_count));
 
     // ---- 第一遍:拷贝一份帧(不动 m_images),可选裁边 ----
-    // 这里不做抠图。抠图是有损的,而且模型缺失时会静默失败,
-    // 让同一个函数在不同机器上产出不同的图。需要去背景请在 addImage 之前自己调
+    // 不做抠图:有损,且模型缺失时会静默失败。需要去背景请在 addImage 之前自己调
     std::vector<Image> frames;
     std::vector<std::size_t> slots;  // 每帧原本落在第几个格子
     frames.reserve(count);
@@ -154,8 +153,7 @@ bool ImageStitcher::stitch(const std::string& path)
         return false;
 
     // ---- 第二遍:全帧共用一个缩放系数 ----
-    // 按最大的那帧算。逐帧各自缩放到框里的话,"限制边"从高切到宽的帧
-    // (比如横向冲刺)会被额外缩小,播动画时角色突然变小
+    // 按最大的那帧算。逐帧各自缩放的话,宽高比不同的帧会被额外缩小,播动画时会忽大忽小
     int max_w = 1;
     int max_h = 1;
     for (const auto& f : frames)
@@ -169,8 +167,7 @@ bool ImageStitcher::stitch(const std::string& path)
     std::vector<unsigned char> merged(merged_w * merged_h * ch, 0);
 
     // ---- 第三遍:缩放 + 按 pivot 对齐 ----
-    // pivot 是归一化坐标:内容里的锚点落在格子的同一相对位置。
-    // (0.5,1.0) 就是脚底中心,比"包围盒居中"稳 —— 包围盒会随动作伸缩,居中会跟着漂
+    // pivot 是归一化坐标:(0.5,1.0) 是脚底中心,比包围盒居中稳 —— 包围盒会随动作伸缩
     for (std::size_t k = 0; k < frames.size(); ++k)
     {
         Image& frame = frames[k];

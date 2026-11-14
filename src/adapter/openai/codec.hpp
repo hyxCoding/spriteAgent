@@ -5,13 +5,11 @@
 #include <vector>
 
 #include "adapter/llm_types.hpp"
+#include "common/result.hpp"
 #include "message/msg_base.hpp"
 
 // 【内部头】OpenAI 线格式的编解码，只给 adapter 内部的 chat.cpp / image.cpp 用。
-//
-// 故意放在 src/ 下而不是 include/：src 是 PRIVATE include 目录，库外(测试、示例、
-// 上层模块)根本 include 不到。想让外部用，只能通过 IChat / IImageGen 接口，
-// 这样"协议长什么样"永远出不了 adapter。
+// 放在 src/ 下(PRIVATE include 目录)，库外 include 不到 —— 协议细节出不了 adapter。
 namespace adapter::openai
 {
 

@@ -3,7 +3,6 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
-#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <json.hpp>
@@ -12,7 +11,7 @@
 #include <utility>
 #include <vector>
 
-#include "adapter/adapter.hpp"
+#include "adapter/llm_types.hpp"
 #include "common/base64.hpp"
 #include "common/encoding.hpp"
 #include "common/file_io.hpp"
@@ -24,6 +23,7 @@
 #include "image/image_stitcher.hpp"
 #include "llm_client.hpp"
 #include "tools/io_tools.hpp"
+#include "tools/tool_context.hpp"
 
 using json = nlohmann::json;
 
@@ -39,9 +39,8 @@ constexpr long long kMaxDim = Image::MAX_IMAGE_DIMENSION;
 constexpr std::size_t kMaxFrames = 4096;
 
 // ---------- 参数解析 ----------
-// 约定:所有"解析 / 读图 / 写盘"的辅助函数都用 ToolResult& 回填失败原因。
-// 默认构造的 ToolResult 是 Ok,所以调用方统一写 if (!helper(...)) return e;
-// 失败文本里不带 "错误:" 前缀,那个前缀由 Agent 写回上下文时统一加
+// 辅助函数用 ToolResult& 回填失败原因(默认构造是 Ok),调用方统一写
+// if (!helper(...)) return e; 失败文本不带 "错误:" 前缀
 
 // 只负责把 json_util 的失败翻译成给模型看的一句话,解析规则本身不在这里
 bool parse_object(const std::string& argument, json& j, ToolResult& e)

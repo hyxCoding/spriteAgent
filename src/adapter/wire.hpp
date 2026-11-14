@@ -6,13 +6,11 @@
 #include <vector>
 
 #include "adapter/llm_types.hpp"
+#include "common/result.hpp"
 #include "config.hpp"
 
-// 【内部头】传输层：把"发一次 HTTP、判状态码、解析 JSON、探错误体、打诊断日志"这套
-// 与协议无关的动作收在一处。协议实现只负责拼 body、解 body，不重复写这些。
-//
-// 跟 codec.hpp 一样故意放在 src/ 下：src 是 PRIVATE include 目录，库外 include 不到。
-// 外部要发请求只能走 IChat / IImageGen，传输细节出不了 adapter。
+// 【内部头】传输层：发 HTTP、判状态码、解析 JSON、探错误体、打日志这套与协议无关的动作。
+// 协议实现只负责拼 / 解 body。放在 src/ 下，库外 include 不到。
 namespace adapter
 {
 
@@ -46,10 +44,8 @@ class Wire
     // 失败时 detail 里带原始响应体(截断过)，调用方可以直接展示给模型看
     Result<nlohmann::json> post_json(const std::string& suffix, const nlohmann::json& body) const;
 
-    // 下载一个远程资源，二进制原样返回，不做 JSON 解析。
-    // 图片生成接口返回 URL 时（dall-e-3 的默认形态）用它把图取回来。
-    // 故意不带鉴权头：这类地址通常在第三方 CDN 上，把 api_key 发过去等于泄漏；
-    // 相对路径（以 / 开头）会接到 base_url 后面。有字节上限，超了直接失败
+    // 下载远程资源，二进制原样返回。生图接口返回 URL 时用它把图取回来。
+    // 不带鉴权头(地址通常在第三方 CDN 上)；以 / 开头的相对路径接到 base_url 后面
     Result<std::string> get_bytes(const std::string& url) const;
 
     const LLMConfig& cfg() const
