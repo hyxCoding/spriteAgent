@@ -5,15 +5,12 @@
 #include <iterator>
 #include <utility>
 
-#include "json.hpp"
-#include "json_util.hpp"
+#include "common/json_util.hpp"
 #include "mcp/transport_http.hpp"
 
 namespace mcp
 {
 
-using adapter::Err;
-using adapter::make_error;
 using nlohmann::json;
 
 namespace
@@ -63,21 +60,6 @@ std::string make_registered_name(const std::string& server, const std::string& t
     name.resize(kMaxToolName - suffix.size());
     name += suffix;
     return name;
-}
-
-// MCP 的 inputSchema 质量参差:有的缺 properties,有的给 null。
-// 这里只补齐项目约定必需的两个字段,其余原样保留(required 之类不能丢)
-nlohmann::json schema_or_default(nlohmann::json schema)
-{
-    if (!schema.is_object())
-        schema = nlohmann::json::object();
-
-    if (!schema.contains("type"))
-        schema["type"] = "object";
-    if (!schema.contains("properties") || !schema["properties"].is_object())
-        schema["properties"] = nlohmann::json::object();
-
-    return schema;
 }
 
 }  // namespace
@@ -240,24 +222,28 @@ bool McpRegistry::disable(const std::string& name)
     return true;
 }
 
-const std::vector<adapter::ToolSpec>& McpRegistry::snapshot()
+const std::vector<ToolSpec>& McpRegistry::snapshot()
 {
-    if (m_built_revision != m_revision)
-        rebuild_snapshot();
+    ensure_built();
     return m_snapshot;
 }
 
 const std::vector<std::shared_ptr<const ToolEntry>>& McpRegistry::tool_entries()
 {
-    // snapshot() 负责在 revision 变化时重建 m_snapshot(可能连网)。
-    // 这里不重复判断,只关心"定义缓存"自己那一版
-    snapshot();
-
-    if (m_built_entries_revision == m_revision)
-        return m_entries;
-
-    rebuild_entries();
+    ensure_built();
     return m_entries;
+}
+
+// 两个缓存(声明快照 / ToolEntry 定义)由同一个 revision 驱动,所以只留一个版本号:
+// 以前是两个计数器,而 tool_entries() 开头必调 snapshot(),两者恒同步,白维护一份
+void McpRegistry::ensure_built()
+{
+    if (m_built_revision == m_revision)
+        return;
+
+    rebuild_snapshot();
+    rebuild_entries();
+    m_built_revision = m_revision;
 }
 
 void McpRegistry::rebuild_entries()
@@ -281,12 +267,9 @@ void McpRegistry::rebuild_entries()
 
         m_entries.push_back(std::move(e));
     }
-
-    m_built_entries_revision = m_revision;
 }
 
-adapter::Result<std::string> McpRegistry::call(const std::string& registered,
-                                               const std::string& args)
+Result<std::string> McpRegistry::call(const std::string& registered, const std::string& args)
 {
     const auto it = m_index.find(registered);
     if (it == m_index.end())
@@ -396,19 +379,17 @@ void McpRegistry::rebuild_snapshot()
                 continue;
             }
 
-            adapter::ToolSpec spec;
+            ToolSpec spec;
             spec.name = reg;
             spec.description = t.description.empty()
                                    ? ("MCP 工具 " + t.name + "(来自 " + e.cfg.name + ")")
                                    : t.description;
-            spec.parameters = schema_or_default(t.schema);
+            spec.parameters = normalize_schema(t.schema);
 
             m_index[reg] = Target{si, t.name};
             m_snapshot.push_back(std::move(spec));
         }
     }
-
-    m_built_revision = m_revision;
 }
 
 McpRegistry::Entry* McpRegistry::find_server(const std::string& name)

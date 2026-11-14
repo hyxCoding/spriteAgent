@@ -7,6 +7,10 @@
 class ImageStitcher
 {
    public:
+    // 行列数上限:rows * cols 用 int 存,超过这个量级就没意义了。
+    // 对外公开:工具层校验 rows / cols 参数时要用同一个数
+    static constexpr int MAX_GRID_SIDE = 4096;
+
     ImageStitcher(int rows, int cols, int frame_width, int frame_height, int channels);
     ~ImageStitcher();
 
@@ -15,22 +19,6 @@ class ImageStitcher
     ImageStitcher(ImageStitcher&&) = delete;
     ImageStitcher& operator=(ImageStitcher&&) = delete;
 
-    int rows() const
-    {
-        return m_rows;
-    }
-    int cols() const
-    {
-        return m_cols;
-    }
-    int frameWidth() const
-    {
-        return m_frame_width;
-    }
-    int frameHeight() const
-    {
-        return m_frame_height;
-    }
     int imageCount() const
     {
         return m_image_count;
@@ -41,7 +29,6 @@ class ImageStitcher
     }
 
     bool addImage(const Image& image);
-    bool addImage(const std::string& path);
     bool setFillRatio(float ratio);
     bool setImageCount(int count);
 

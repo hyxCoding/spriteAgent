@@ -1,18 +1,9 @@
 #include "tools/shell_policy.hpp"
 
 #include <cctype>
-#include <cstdio>
-#include <iostream>
 #include <utility>
 
-#include "encoding.hpp"
-#include "str_util.hpp"
-
-#ifdef _WIN32
-#include <io.h>
-#else
-#include <unistd.h>
-#endif
+#include "common/str_util.hpp"
 
 namespace
 {
@@ -86,26 +77,6 @@ ShellVerdict ShellPolicy::check(const std::string& cmd) const
     if (hit(lower, m_ask))
         return ShellVerdict::Ask;
     return ShellVerdict::Allow;
-}
-
-bool ShellPolicy::confirm_interactive(const std::string& cmd) const
-{
-#ifdef _WIN32
-    const bool tty = _isatty(_fileno(stdin)) != 0;
-#else
-    const bool tty = isatty(STDIN_FILENO) != 0;
-#endif
-    if (!tty)
-        return false;  // 非终端一律不确认
-
-    std::cout << "\n[需要确认] 即将执行命令:\n  " << cmd << "\n允许? [y/N] " << std::flush;
-
-    // 走 encoding::read_line 而不是 std::getline:后者和控制台的 ReadConsoleW
-    // 是两条独立的读取路径,缓冲不共享,混用会吞掉回车
-    std::string line;
-    if (!encoding::read_line(line))
-        return false;
-    return !line.empty() && (line[0] == 'y' || line[0] == 'Y');
 }
 
 void ShellPolicy::add_deny(std::string pattern)

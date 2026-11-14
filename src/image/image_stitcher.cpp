@@ -8,9 +8,6 @@
 namespace
 {
 
-// 行列数上限:rows * cols 用 int 存,超过这个量级就没意义了
-constexpr int kMaxGridSide = 4096;
-
 int positive_or_zero(int v)
 {
     return v > 0 ? v : 0;
@@ -23,8 +20,9 @@ ImageStitcher::ImageStitcher(int rows, int cols, int frame_width, int frame_heig
       m_cols(positive_or_zero(cols)),
       m_frame_width(positive_or_zero(frame_width)),
       m_frame_height(positive_or_zero(frame_height)),
-      m_image_count(
-          (rows > 0 && rows <= kMaxGridSide && cols > 0 && cols <= kMaxGridSide) ? rows * cols : 0),
+      m_image_count((rows > 0 && rows <= MAX_GRID_SIDE && cols > 0 && cols <= MAX_GRID_SIDE)
+                        ? rows * cols
+                        : 0),
       m_channels((channels == 3 || channels == 4) ? channels : 0),
       m_fillRatio(0.8f)
 {
@@ -62,19 +60,6 @@ bool ImageStitcher::addImage(const Image& image)
     }
 
     return false;
-}
-
-bool ImageStitcher::addImage(const std::string& path)
-{
-    if (m_image_count <= 0 || m_channels <= 0)
-        return false;
-    if (static_cast<int>(m_images.size()) >= m_image_count)
-        return false;
-
-    Image image;
-    if (!image.load(path))
-        return false;
-    return addImage(image);  // 通道转换走同一个入口
 }
 
 bool ImageStitcher::setFillRatio(float ratio)

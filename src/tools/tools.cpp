@@ -43,6 +43,19 @@ make_entry(const char* name, std::string description, const char* schema, ToolFn
 
 }  // namespace
 
+nlohmann::json normalize_schema(nlohmann::json schema)
+{
+    if (!schema.is_object())
+        schema = nlohmann::json::object();
+
+    // 协议层和测试都假定这两项存在,缺了就地补上
+    if (!schema.contains("type") || !schema["type"].is_string())
+        schema["type"] = "object";
+    if (!schema.contains("properties") || !schema["properties"].is_object())
+        schema["properties"] = nlohmann::json::object();
+    return schema;
+}
+
 nlohmann::json make_schema(const char* text)
 {
     nlohmann::json value = nlohmann::json::parse(text, nullptr, false);
@@ -51,15 +64,9 @@ nlohmann::json make_schema(const char* text)
         // 注册项是写死在源码里的常量,写错属于编码失误。这里不抛(项目不抛异常),
         // 但要让它出声 —— 静默退化成"无参数工具"比直接崩更难查
         std::cerr << "[工具注册] schema 不是合法的 JSON 对象,已退化为无参数: " << text << "\n";
-        value = nlohmann::json::object();
     }
 
-    // 协议层和测试都假定这两项存在,缺了就地补上
-    if (!value.contains("type") || !value["type"].is_string())
-        value["type"] = "object";
-    if (!value.contains("properties") || !value["properties"].is_object())
-        value["properties"] = nlohmann::json::object();
-    return value;
+    return normalize_schema(std::move(value));
 }
 
 // 全部内置工具。新增一个工具只改这个函数:一行 push_back,声明和实现都在
@@ -233,7 +240,7 @@ ToolInfos Tools::get_tools() const
     for (const auto& kv : m_tools)
     {
         const ToolEntry& e = *kv.second;
-        out.push_back(adapter::ToolSpec{e.name, e.description, e.parameters});
+        out.push_back(ToolSpec{e.name, e.description, e.parameters});
     }
     return out;
 }

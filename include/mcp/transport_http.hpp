@@ -19,21 +19,13 @@ class HttpTransport : public ITransport
     explicit HttpTransport(ServerConfig cfg);
 
     bool start(std::string& err) override;
-    adapter::Result<nlohmann::json> request(const nlohmann::json& msg, int timeout_ms) override;
+    Result<nlohmann::json> request(const nlohmann::json& msg, int timeout_ms) override;
     bool notify(const nlohmann::json& msg, std::string& err) override;
     void close() override;
     bool alive() const override;
 
-    // 服务端在 initialize 的响应头里下发的会话 id,之后每个请求都要回带。
-    // 供上层判断要不要重建会话
-    const std::string& session_id() const
-    {
-        return m_session_id;
-    }
-
    private:
-    adapter::Result<nlohmann::json>
-    post(const nlohmann::json& msg, int timeout_ms, bool expect_reply);
+    Result<nlohmann::json> post(const nlohmann::json& msg, int timeout_ms, bool expect_reply);
 
     ServerConfig m_cfg;
     std::string m_session_id;

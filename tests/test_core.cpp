@@ -36,7 +36,7 @@
 #include <string>
 #include <vector>
 
-#include "encoding.hpp"
+#include "common/encoding.hpp"
 #include "image/image.hpp"
 #include "image/image_stitcher.hpp"
 #include "message/message.hpp"
@@ -655,7 +655,7 @@ TEST(ToolsSchemaTest, BuiltinTemplatesHaveNoSpawn)
     ToolContext ctx;
     const ToolResult r = t.execute("spawn_subagent", R"({"task":"x"})", ctx);
     EXPECT_FALSE(r);
-    EXPECT_EQ(r.err, adapter::Err::ToolFailed);
+    EXPECT_EQ(r.err, Err::ToolFailed);
     EXPECT_NE(r.detail.find("找不到工具"), std::string::npos) << r.detail;
 }
 
@@ -666,7 +666,7 @@ TEST(ToolsSchemaTest, UnknownToolReturnsError)
 
     // 失败不再是"返回值里带某个前缀",而是 err 非 Ok —— 这才是可判定的
     EXPECT_FALSE(r);
-    EXPECT_EQ(r.err, adapter::Err::ToolFailed);
+    EXPECT_EQ(r.err, Err::ToolFailed);
     EXPECT_NE(r.detail.find("no_such_tool"), std::string::npos) << r.detail;
 }
 

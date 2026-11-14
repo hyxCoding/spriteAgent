@@ -8,8 +8,6 @@
 namespace IO
 {
 
-std::string read_image_base64(const std::string& path);
-
 // ---------- 文本文件 ----------
 // 统一约定:成功时 value 是结果文本,失败时 detail 是**不带** "错误:" 前缀的说明,
 // 任何情况都不抛异常。前缀由 Agent 写回上下文时统一加

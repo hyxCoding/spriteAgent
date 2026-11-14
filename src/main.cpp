@@ -5,13 +5,13 @@
 
 #include "agent.hpp"
 #include "command/command.hpp"
+#include "common/encoding.hpp"
+#include "common/str_util.hpp"
 #include "config.hpp"
-#include "encoding.hpp"
 #include "json.hpp"
 #include "llm_client.hpp"
 #include "mcp/mcp_registry.hpp"
 #include "message/message.hpp"
-#include "str_util.hpp"
 
 int main()
 {

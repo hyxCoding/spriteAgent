@@ -2,9 +2,8 @@
 
 #include <string>
 
-#include "adapter/openai/chat.hpp"
-#include "adapter/openai/image.hpp"
-#include "str_util.hpp"
+#include "adapter/openai/factory.hpp"
+#include "common/str_util.hpp"
 
 namespace adapter
 {

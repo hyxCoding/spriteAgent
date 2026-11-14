@@ -1,6 +1,7 @@
 #pragma once
 #include <json.hpp>
 #include <string>
+#include <vector>
 
 struct LLMConfig
 {
@@ -26,4 +27,20 @@ struct LLMConfig
     // 与代码自己生成的字段(model / messages / stream / tools / size …)重名时
     // 直接报错,不静默覆盖 —— 否则"我设的 model 怎么没生效"这类问题极难查
     nlohmann::json extra_body = nlohmann::json::object();
+
+    // 上面这些结构体字段在配置文件里对应的键名。加载时会把整份配置塞进 extra_body,
+    // 再把这几个键摘掉,剩下的才原样发出去。
+    static std::vector<const char*> consumed_keys()
+    {
+        return {
+            "base_url",
+            "model",
+            "api_key",
+            "protocol",
+            "context_length",
+            "compaction_threshold",
+            "image_gen_return_kind",
+            "stream",
+        };
+    }
 };

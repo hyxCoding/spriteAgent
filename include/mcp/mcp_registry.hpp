@@ -6,7 +6,8 @@
 #include <string>
 #include <vector>
 
-#include "adapter/types.hpp"
+#include "common/result.hpp"
+#include "common/tool_spec.hpp"
 #include "mcp/mcp_client.hpp"
 #include "mcp/mcp_types.hpp"
 #include "tools/tool_def.hpp"
@@ -39,7 +40,7 @@ class McpRegistry
     bool disable(const std::string& name);
 
     // 当前所有 MCP 工具。revision 没变时直接返回缓存
-    const std::vector<adapter::ToolSpec>& snapshot();
+    const std::vector<ToolSpec>& snapshot();
 
     // 当前所有 MCP 工具的定义,可直接加进任意 Tools 实例。
     // revision 没变时返回同一份缓存,所以各 Agent 共享同一批 ToolEntry,
@@ -58,7 +59,7 @@ class McpRegistry
 
     // 按注册名调用。未命中 / server 不可用都返回失败的 Result,
     // detail 不带 "错误:" 前缀 —— 那个前缀由 Agent 写回上下文时统一加
-    adapter::Result<std::string> call(const std::string& registered, const std::string& args);
+    Result<std::string> call(const std::string& registered, const std::string& args);
 
     std::vector<std::string> names() const;
     ConnState state(const std::string& name) const;
@@ -94,6 +95,8 @@ class McpRegistry
     };
 
     void close_all();
+    // revision 变了才重建两批缓存,两个缓存共用同一个版本号
+    void ensure_built();
     void rebuild_snapshot();
     void rebuild_entries();
 
@@ -102,17 +105,16 @@ class McpRegistry
 
     std::string m_path;
     std::vector<Entry> m_servers;
-    std::vector<adapter::ToolSpec> m_snapshot;
+    std::vector<ToolSpec> m_snapshot;
     std::vector<std::shared_ptr<const ToolEntry>> m_entries;
     std::map<std::string, Target> m_index;
     std::string m_load_error;
     std::vector<std::string> m_warnings;
 
     // 快照版本。所有会改变工具集的写操作都 ++m_revision,
-    // snapshot() / tool_entries() 发现两个不相等才重建
+    // ensure_built() 发现和 m_built_revision 不相等才重建
     std::uint64_t m_revision = 1;
     std::uint64_t m_built_revision = 0;
-    std::uint64_t m_built_entries_revision = 0;
 };
 
 }  // namespace mcp

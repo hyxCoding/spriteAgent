@@ -5,7 +5,7 @@
 #include <utility>
 #include <vector>
 
-#include "adapter/types.hpp"
+#include "adapter/llm_types.hpp"
 #include "config.hpp"
 
 // 【内部头】传输层：把"发一次 HTTP、判状态码、解析 JSON、探错误体、打诊断日志"这套

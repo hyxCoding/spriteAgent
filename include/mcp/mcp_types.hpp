@@ -59,12 +59,11 @@ struct ServerConfig
     std::vector<std::pair<std::string, std::string>> env;
 };
 
-// 一个 MCP 工具。registered 是给模型看的名字(mcp__server__tool),
-// name 是服务端原名,调用时传的是后者
+// 一个 MCP 工具。name 是服务端原名,调用时传的是它;
+// 给模型看的注册名(mcp__server__tool)由 registry 统一算,不在这里重复存一份
 struct ToolDef
 {
     std::string name;
-    std::string registered;
     std::string description;
     nlohmann::json schema;  // inputSchema 原文,已是解析好的对象
 };

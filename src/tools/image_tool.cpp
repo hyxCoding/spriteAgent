@@ -13,13 +13,16 @@
 #include <vector>
 
 #include "adapter/adapter.hpp"
-#include "adapter/mime.hpp"
-#include "encoding.hpp"
+#include "common/base64.hpp"
+#include "common/encoding.hpp"
+#include "common/file_io.hpp"
+#include "common/image_format.hpp"
+#include "common/json_util.hpp"
+#include "common/str_util.hpp"
+#include "common/text.hpp"
 #include "image/image.hpp"
 #include "image/image_stitcher.hpp"
-#include "json_util.hpp"
 #include "llm_client.hpp"
-#include "str_util.hpp"
 #include "tools/io_tools.hpp"
 
 using json = nlohmann::json;
@@ -29,8 +32,11 @@ namespace
 
 namespace fs = std::filesystem;
 
-// 和 Image::MAX_IMAGE_DIMENSION 保持一致。那个常量是 private,这里没法直接引用
-constexpr long long kMaxDim = 8192;
+// 单图尺寸上限直接取 Image 的公开常量,不再自己抄一份 8192
+constexpr long long kMaxDim = Image::MAX_IMAGE_DIMENSION;
+
+// 一次能拼多少帧。和行列上限不是一回事,所以单独命名
+constexpr std::size_t kMaxFrames = 4096;
 
 // ---------- 参数解析 ----------
 // 约定:所有"解析 / 读图 / 写盘"的辅助函数都用 ToolResult& 回填失败原因。
@@ -91,9 +97,9 @@ bool parse_frames(const json& j, std::vector<FrameSpec>& out, ToolResult& e)
         e = tool_fail("frames 不能为空");
         return false;
     }
-    if (it->size() > 4096)
+    if (it->size() > kMaxFrames)
     {
-        e = tool_fail("frames 数量过多(上限 4096)");
+        e = tool_fail("frames 数量过多(上限 " + std::to_string(kMaxFrames) + ")");
         return false;
     }
 
@@ -225,22 +231,6 @@ std::string lossy_note(const std::string& path)
     return std::string();
 }
 
-std::string human_size(std::size_t n)
-{
-    char buf[32] = {0};
-    if (n < 1024)
-        return std::to_string(n) + " B";
-
-    const double kb = static_cast<double>(n) / 1024.0;
-    if (kb < 1024.0)
-    {
-        std::snprintf(buf, sizeof(buf), "%.1f KB", kb);
-        return buf;
-    }
-    std::snprintf(buf, sizeof(buf), "%.1f MB", kb / 1024.0);
-    return buf;
-}
-
 std::string num(double v)
 {
     char buf[32] = {0};
@@ -323,33 +313,6 @@ bool commit(const Image& img, const std::string& out, ToolResult& e)
     return promote(tmp, out, e);
 }
 
-// 读整个文件为原始字节。图生图要把原图原样发出去,解码再编码既掉画质又慢
-bool read_binary(const std::string& path, std::string& out, ToolResult& e)
-{
-    std::ifstream f(encoding::to_path(path), std::ios::binary | std::ios::ate);
-    if (!f)
-    {
-        e = tool_fail("无法打开文件: " + path);
-        return false;
-    }
-
-    const std::streamsize size = f.tellg();
-    if (size <= 0)
-    {
-        e = tool_fail("文件为空或大小读取失败: " + path);
-        return false;
-    }
-
-    f.seekg(0, std::ios::beg);
-    out.resize(static_cast<std::size_t>(size));
-    if (!f.read(out.data(), size))
-    {
-        e = tool_fail("读取文件失败: " + path);
-        return false;
-    }
-    return true;
-}
-
 // 原样写字节。生成的图片是服务端已经编好的 png/jpeg/webp,解码再编码只会掉画质,
 // 所以这里不经过 Image,直接把响应里的字节落盘。落盘顺序和 commit 一致
 bool write_bytes_atomic(const std::string& out, const std::string& bytes, ToolResult& e)
@@ -379,31 +342,6 @@ bool write_bytes_atomic(const std::string& out, const std::string& bytes, ToolRe
     return promote(tmp, out, e);
 }
 
-// 只认最常见的三种格式。请求里虽然固定写了 output_format=png,但服务端不一定听,
-// 所以落盘前看一眼文件头:不是 png 也照存,只把真实格式报给调用方 ——
-// 否则会写出一个扩展名骗人的文件,后面每个工具都按错误的解码器去读,而图还能打开,
-// 极难排查
-std::string sniff_image_format(const std::string& b)
-{
-    // 越界读一律当 0,短到不足 3 字节的输入自然落到"认不出"
-    const auto at = [&b](std::size_t i) -> unsigned char
-    { return i < b.size() ? static_cast<unsigned char>(b[i]) : 0; };
-
-    // PNG: 89 50 4E 47
-    if (at(0) == 0x89 && at(1) == 'P' && at(2) == 'N' && at(3) == 'G')
-        return "png";
-
-    // JPEG: FF D8 FF(第四个字节是段标记,不固定)
-    if (at(0) == 0xFF && at(1) == 0xD8 && at(2) == 0xFF)
-        return "jpg";
-
-    // WEBP: "RIFF" + 4 字节长度 + "WEBP"
-    if (b.size() >= 12 && b.compare(0, 4, "RIFF") == 0 && b.compare(8, 4, "WEBP") == 0)
-        return "webp";
-
-    return std::string();
-}
-
 }  // namespace
 
 ToolResult ImageTool::recognize_image(const std::string& argument, const ToolContext& ctx)
@@ -431,17 +369,19 @@ ToolResult ImageTool::recognize_image(const std::string& argument, const ToolCon
         return tool_fail("视觉模型的客户端未配置");
     }
 
-    const std::string b64 = IO::read_image_base64(path);
-    if (b64.empty())
-    {
-        return tool_fail("无法读取文件 " + path);
-    }
+    // 图生图要把原图原样发出去,解码再编码既掉画质又慢
+    auto bytes = file_io::read_all(path);
+    if (!bytes)
+        return tool_fail(bytes.err, bytes.detail);
+    if (bytes.value.empty())
+        return tool_fail("文件为空: " + path);
 
     // 单轮多模态：图片数据只走这一次请求，不写进对话上下文。
     // 上下文里留的是 path，想再看一次就再调一次本工具
     adapter::VisionRequest req;
     req.prompt = requirement;
-    req.image_url = adapter::make_data_url(adapter::mime_from_path(path), b64);
+    req.image_url =
+        base64::data_url(image_format::mime_from_path(path), base64::encode(bytes.value));
     req.detail = "auto";
 
     LLMClient client = ctx.vision_client;  // 拷一份,不跟主代理共用同一个对象
@@ -515,16 +455,20 @@ ToolResult ImageTool::generate_image(const std::string& argument, const ToolCont
                 return tool_fail("image_paths 里必须全是字符串路径");
 
             const std::string path = item.get<std::string>();
-            const std::string ext = str::file_ext(path);
-            if (ext != "png" && ext != "jpg" && ext != "jpeg" && ext != "webp")
+            if (!image_format::is_supported_input(path))
             {
                 return tool_fail("输入图 " + path + " 的格式不支持,只能是 png / jpg / jpeg / webp");
             }
 
+            auto bytes = file_io::read_all(path);
+            if (!bytes)
+                return tool_fail(bytes.err, bytes.detail);
+            if (bytes.value.empty())
+                return tool_fail("输入图为空文件: " + path);
+
             adapter::ImageInput input;
-            if (!read_binary(path, input.data, e))
-                return e;
-            input.mime = adapter::mime_from_path(path);
+            input.data = std::move(bytes.value);
+            input.mime = image_format::mime_from_path(path);
             inputs.push_back(std::move(input));
         }
     }
@@ -556,7 +500,7 @@ ToolResult ImageTool::generate_image(const std::string& argument, const ToolCont
     std::string bytes = std::move(res.value.images.front());
 
     // 认不出格式就不写盘 —— 那大概率不是图片,存下去只会变成垃圾文件
-    const std::string real = sniff_image_format(bytes);
+    const std::string real = image_format::sniff(bytes);
     if (real.empty())
         return tool_fail("生图响应不是可识别的图片(png / jpg / webp)");
 
@@ -566,7 +510,7 @@ ToolResult ImageTool::generate_image(const std::string& argument, const ToolCont
     std::string out = "已生成图片: " + out_path + "\n";
     if (!req.images.empty())
         out += "输入图: " + std::to_string(req.images.size()) + " 张\n";
-    out += "文件大小: " + human_size(bytes.size()) + "\n";
+    out += "文件大小: " + text::human_size(bytes.size()) + "\n";
 
     // 请求的是 png,拿到的却是别的格式:照存,但必须说清楚,
     // 否则调用方会按 .png 的假设去用它
@@ -611,10 +555,9 @@ ToolResult ImageTool::image_info(const std::string& argument)
                           : "(无 alpha,trim 之前需要先转 RGBA)\n";
     out += "格式: " + format_note(path) + "\n";
 
-    std::error_code ec;
-    const auto bytes = fs::file_size(encoding::to_path(path), ec);
-    if (!ec)
-        out += "文件大小: " + human_size(static_cast<std::size_t>(bytes)) + "\n";
+    const auto bytes = file_io::size(path);
+    if (bytes >= 0)
+        out += "文件大小: " + text::human_size(static_cast<std::size_t>(bytes)) + "\n";
 
     if (!out.empty() && out.back() == '\n')
         out.pop_back();
@@ -995,8 +938,11 @@ ToolResult ImageTool::image_stitch(const std::string& argument)
     }
     if (rows <= 0 || cols <= 0)
         return tool_fail("无法确定网格行列数");
-    if (rows > 4096 || cols > 4096)
-        return tool_fail("参数 rows / cols 超过上限 4096");
+    if (rows > ImageStitcher::MAX_GRID_SIDE || cols > ImageStitcher::MAX_GRID_SIDE)
+    {
+        return tool_fail("参数 rows / cols 超过上限 "
+                         + std::to_string(ImageStitcher::MAX_GRID_SIDE));
+    }
     if (rows * cols < n)
     {
         return tool_fail("网格放不下:rows*cols=" + std::to_string(rows * cols) + " 小于帧数 "

@@ -5,8 +5,8 @@
 #include <json.hpp>
 #include <utility>
 
-#include "encoding.hpp"
-#include "json_util.hpp"
+#include "common/encoding.hpp"
+#include "common/json_util.hpp"
 
 using msg::Message;
 using msg::ToolCall;

@@ -4,11 +4,11 @@
 #include <utility>
 
 #include "adapter/adapter.hpp"
-#include "encoding.hpp"
-#include "json_util.hpp"
+#include "common/encoding.hpp"
+#include "common/json_util.hpp"
+#include "common/text.hpp"
 #include "mcp/mcp_registry.hpp"
 #include "message/message.hpp"
-#include "str_util.hpp"
 #include "tools/tools.hpp"
 
 using json = nlohmann::json;
@@ -19,13 +19,6 @@ namespace
 // 子代理最多套几层。0 是主代理,所以 1 表示"主代理能开子代理,子代理不能再开"。
 // 子代理的 Tools 表里本来就没有 spawn_subagent,这层判断只是防外部拼装
 constexpr int kMaxSubagentDepth = 1;
-
-// 摘要输入的单条截断。UTF-8 安全截断只有 encoding::clip_utf8 一份实现,
-// 这里只负责在真截断时补个省略号
-std::string clip_mark(const std::string& s, std::size_t n)
-{
-    return s.size() <= n ? s : encoding::clip_utf8(s, n) + "...";
-}
 
 }  // namespace
 
@@ -124,12 +117,12 @@ void Agent::compact_context(std::vector<msg::Message>& msgs)
         std::string body = m.text;
         for (const auto& tc : m.tool_calls)
         {
-            body += " [调用工具 " + tc.name + " 参数 " + clip_mark(tc.arguments, 300) + "]";
+            body += " [调用工具 " + tc.name + " 参数 " + text::clip_mark(tc.arguments, 300) + "]";
         }
         if (body.empty())
             continue;  // 只有 tool_calls 没文字的,前面已经拼进去了;真空的就跳过
         lines.push_back(std::string(msg::role_to_string(m.role)) + ": "
-                        + clip_mark(body, kMaxMsgChars));
+                        + text::clip_mark(body, kMaxMsgChars));
     }
     if (lines.empty())
         return;
@@ -195,19 +188,11 @@ void Agent::compact_context(std::vector<msg::Message>& msgs)
 
 Agent::Agent(bool is_subagent)
 {
-    if (is_subagent)
-    {
-        m_isSubagent = true;
-        m_max_turns = 20;
-        m_system_prompt = msg::get_system_prompt("subagent_system_prompt.json");
-    }
-
-    else
-    {
-        m_isSubagent = false;
-        m_max_turns = 200;
-        m_system_prompt = msg::get_system_prompt("system_prompt.json");
-    }
+    // 子代理和主代理只差三个值,以前写成了两个几乎一样的分支
+    m_isSubagent = is_subagent;
+    m_max_turns = is_subagent ? 20 : 200;
+    m_system_prompt =
+        msg::get_system_prompt(is_subagent ? "subagent_system_prompt.json" : "system_prompt.json");
 
     // 工具表按受众建好。子代理那份天然不含 spawn_subagent,
     // 所以"不许套娃"不再需要运行期判断
@@ -248,19 +233,10 @@ bool Agent::load_config(const std::string& path)
 
         // 先把整份配置收进容器,再把下面显式消费的字段摘掉 —— 剩下的就是"我们不认识、
         // 但要原样发出去"的可选字段。它们和必填字段在 config.json 里是同级的,不额外套一层。
-        // 摘漏一个不会静默出错:那个字段会和请求体自带字段重名,被 Wire 的重名检查拦住
+        // 摘漏一个不会静默出错:那个字段会和请求体自带字段重名,被 Wire 的重名检查拦住。
+        // 清单放在 config.hpp 里,和字段定义挨着,加字段时不会漏
         client.config.extra_body = c;
-        static const char* kConsumed[] = {
-            "base_url",
-            "model",
-            "api_key",
-            "protocol",
-            "context_length",
-            "compaction_threshold",
-            "image_gen_return_kind",
-            "stream",
-        };
-        for (const char* key : kConsumed)
+        for (const char* key : LLMConfig::consumed_keys())
             client.config.extra_body.erase(key);
 
         // 缺省值以 config.hpp 里的为准，这里只覆盖配置文件里写了的
@@ -274,8 +250,8 @@ bool Agent::load_config(const std::string& path)
 
         client.config.stream = c.value("stream", false);
 
-        // 去掉尾部斜杠，免得后面拼出 //chat/completions
-        client.config.base_url = str::rstrip(c.value("base_url", std::string()), '/');
+        // 尾部斜杠不在这里处理:拼 URL 是 Wire 的事,它每次都会去掉,只留一份实现
+        client.config.base_url = c.value("base_url", std::string());
 
         client.config.model = c.value("model", "");
         client.config.api_key = c.value("api_key", "");

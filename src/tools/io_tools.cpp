@@ -1,7 +1,5 @@
 #include "tools/io_tools.hpp"
 
-#include <openssl/evp.h>
-
 #include <cstdint>
 #include <exception>
 #include <filesystem>
@@ -13,8 +11,9 @@
 #include <utility>
 #include <vector>
 
-#include "encoding.hpp"
-#include "json_util.hpp"
+#include "common/encoding.hpp"
+#include "common/file_io.hpp"
+#include "common/json_util.hpp"
 
 using nlohmann::json;
 namespace fs = std::filesystem;
@@ -22,8 +21,6 @@ namespace fs = std::filesystem;
 namespace
 {
 
-// 文本文件上限:再大就不读了,免得一次扫几百 MB
-constexpr std::uintmax_t kMaxBytes = 512ull * 1024 * 1024;
 constexpr std::size_t kDefaultLines = 2000;  // read_file 默认返回行数
 constexpr std::size_t kMaxLines = 5000;      // read_file 单次返回行数上限
 constexpr std::size_t kMaxOutputBytes =
@@ -33,41 +30,6 @@ constexpr std::size_t kMaxOutputBytes =
 using encoding::clip_utf8;
 using encoding::path_to_utf8;
 using encoding::to_path;
-
-// 取文件大小(打不开返回 -1)
-std::streamoff file_size(const std::string& path)
-{
-    std::ifstream f(to_path(path), std::ios::binary | std::ios::ate);
-    if (!f)
-        return -1;
-    return f.tellg();
-}
-
-// 读整个文件(二进制,原样保留换行)。失败返回 false 并填 err
-bool load_file(const std::string& path, std::string& out, ToolResult& err)
-{
-    const std::streamoff size = file_size(path);
-    if (size < 0)
-    {
-        err = tool_fail("无法打开文件: " + path);
-        return false;
-    }
-    if (static_cast<std::uintmax_t>(size) > kMaxBytes)
-    {
-        err = tool_fail("文件太大(" + std::to_string(size) + " 字节),超过 "
-                        + std::to_string(kMaxBytes) + " 字节上限");
-        return false;
-    }
-
-    std::ifstream f(to_path(path), std::ios::binary);
-    if (!f)
-    {
-        err = tool_fail("无法打开文件: " + path);
-        return false;
-    }
-    out.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
-    return true;
-}
 
 // 行号右对齐,读出来的内容更容易按行对照
 std::string pad_no(std::size_t n, std::size_t width)
@@ -173,44 +135,15 @@ std::string line_window(const std::string& s, std::size_t from, std::size_t to)
 
 }  // namespace
 
-std::string IO::read_image_base64(const std::string& path)
-{
-    std::ifstream f(to_path(path), std::ios::binary | std::ios::ate);
-    if (!f)
-        return "";
-
-    std::streamsize size = f.tellg();
-    if (size <= 0)
-        return "";  // 空文件或取大小失败
-    f.seekg(0, std::ios::beg);
-
-    std::vector<uint8_t> data(static_cast<size_t>(size));
-    if (!f.read(reinterpret_cast<char*>(data.data()), size))
-    {
-        return "";
-    }
-
-    size_t out_len = 4 * ((data.size() + 2) / 3);
-    std::string out(out_len, '\0');
-
-    int written = EVP_EncodeBlock(
-        reinterpret_cast<unsigned char*>(out.data()), data.data(), static_cast<int>(data.size()));
-
-    if (written < 0)
-        return "";
-    out.resize(static_cast<size_t>(written));
-    return out;
-}
-
 ToolResult IO::read_text(const std::string& path, std::size_t offset, std::size_t limit)
 {
-    const std::streamoff size = file_size(path);
+    const auto size = file_io::size(path);
     if (size < 0)
         return tool_fail("无法打开文件: " + path);
-    if (static_cast<std::uintmax_t>(size) > kMaxBytes)
+    if (static_cast<std::uintmax_t>(size) > file_io::kMaxBytes)
     {
         return tool_fail("文件太大(" + std::to_string(size) + " 字节),超过 "
-                         + std::to_string(kMaxBytes) + " 字节上限");
+                         + std::to_string(file_io::kMaxBytes) + " 字节上限");
     }
 
     std::ifstream f(to_path(path), std::ios::binary);
@@ -376,10 +309,10 @@ ToolResult IO::replace_text(const std::string& path,
     if (old_text.empty())
         return tool_fail("old_text 不能为空");
 
-    std::string data;
-    ToolResult err;
-    if (!load_file(path, data, err))
-        return err;
+    auto loaded = file_io::read_all(path);
+    if (!loaded)
+        return tool_fail(loaded.err, loaded.detail);
+    const std::string& data = loaded.value;
 
     // 文件可能是 GBK(记事本 ANSI 编码存的)。模型给的是 UTF-8,先转成文件自己的编码再匹配,
     // old_text 才找得到;替换完写回去还是原编码,不会把整个文件悄悄改成 UTF-8

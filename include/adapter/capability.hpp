@@ -1,6 +1,6 @@
 #pragma once
 
-#include "adapter/types.hpp"
+#include "adapter/llm_types.hpp"
 
 // 模态能力接口。按模态切，不按协议切：
 //   * 同一模态在不同协议下的差异全在请求体/响应体骨架里，由各协议实现吸收；

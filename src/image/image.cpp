@@ -1,43 +1,25 @@
 #include "image/image.hpp"
 
-#include "encoding.hpp"
-
-#define STB_IMAGE_IMPLEMENTATION
-#include <stb_image.h>
-#define STB_IMAGE_WRITE_IMPLEMENTATION
 #include <onnxruntime_cxx_api.h>
-#include <stb_image_write.h>
 
 #include <algorithm>
-#include <cctype>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <vector>
 
+#include "common/encoding.hpp"
+#include "common/file_io.hpp"
+#include "common/str_util.hpp"
+
+#define STB_IMAGE_IMPLEMENTATION
+#include <stb_image.h>
+#define STB_IMAGE_WRITE_IMPLEMENTATION
+#include <stb_image_write.h>
+
 namespace
 {
-
-// 单个文件上限,防止误传一个几个 G 的文件把内存吃光
-constexpr std::size_t kMaxFileBytes = 512ull * 1024 * 1024;
-
-// 走 encoding::to_path 打开:窄字符串在 Windows 上按 ANSI 解释,中文路径会打不开
-bool read_all_bytes(const std::string& path, std::vector<unsigned char>& out)
-{
-    std::ifstream f(encoding::to_path(path), std::ios::binary | std::ios::ate);
-    if (!f.is_open())
-        return false;
-
-    const std::streamoff size = f.tellg();
-    if (size <= 0 || static_cast<unsigned long long>(size) > kMaxFileBytes)
-        return false;
-    f.seekg(0, std::ios::beg);
-
-    out.resize(static_cast<std::size_t>(size));
-    return static_cast<bool>(
-        f.read(reinterpret_cast<char*>(out.data()), static_cast<std::streamsize>(size)));
-}
 
 // stb 的写回调:直接往已打开的流里灌
 void stream_write(void* context, void* data, int size)
@@ -56,17 +38,11 @@ enum class Format
     Tga,
 };
 
+// 扩展名 -> 编码器。这张表决定"用哪个 stb writer",和 mime 表不是一回事,
+// 所以留在 image 域内;扩展名解析走 str::file_ext,不再自己写一遍 tolower 循环
 Format format_of(const std::string& path)
 {
-    const auto dot = path.find_last_of('.');
-    if (dot == std::string::npos)
-        return Format::Png;
-
-    std::string ext;
-    for (std::size_t i = dot + 1; i < path.size(); ++i)
-    {
-        ext += static_cast<char>(std::tolower(static_cast<unsigned char>(path[i])));
-    }
+    const std::string ext = str::file_ext(path);
     if (ext == "jpg" || ext == "jpeg")
         return Format::Jpg;
     if (ext == "bmp")
@@ -282,15 +258,18 @@ std::string Image::model_path()
 
 bool Image::load(const std::string& path)
 {
-    std::vector<unsigned char> bytes;
-    if (!read_all_bytes(path, bytes))
+    // 空文件不当作图片:read_all 允许空串(那是文本工具的合法输入),
+    // 这里自己判一次
+    auto bytes = file_io::read_all(path);
+    if (!bytes || bytes.value.empty())
         return false;
 
     int w = 0;
     int h = 0;
     int c = 0;
+    const auto* raw = reinterpret_cast<const unsigned char*>(bytes.value.data());
     unsigned char* data =
-        stbi_load_from_memory(bytes.data(), static_cast<int>(bytes.size()), &w, &h, &c, 0);
+        stbi_load_from_memory(raw, static_cast<int>(bytes.value.size()), &w, &h, &c, 0);
     if (!data)
         return false;
 

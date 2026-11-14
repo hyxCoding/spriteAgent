@@ -4,7 +4,7 @@
 #include <optional>
 #include <vector>
 
-#include "adapter/types.hpp"
+#include "adapter/llm_types.hpp"
 #include "message/msg_base.hpp"
 
 // 【内部头】OpenAI 线格式的编解码，只给 adapter 内部的 chat.cpp / image.cpp 用。

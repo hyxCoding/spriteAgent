@@ -4,4 +4,4 @@
 // 具体协议(openai/ 之类)、编解码、字段名一律不出现在这里。
 #include "adapter/capability.hpp"
 #include "adapter/factory.hpp"
-#include "adapter/types.hpp"
+#include "adapter/llm_types.hpp"

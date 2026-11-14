@@ -5,12 +5,12 @@
 #include <string>
 #include <vector>
 
-#include "adapter/types.hpp"  // ToolInfos 就是适配层的中性工具声明 ToolSpec 的数组
+#include "common/tool_spec.hpp"  // ToolInfos 就是中性工具声明 ToolSpec 的数组
 #include "tools/tool_context.hpp"
 #include "tools/tool_def.hpp"
 #include "tools/tool_result.hpp"
 
-using ToolInfos = std::vector<adapter::ToolSpec>;
+using ToolInfos = std::vector<ToolSpec>;
 
 // 一个 Agent 手里的工具表。
 //

@@ -3,7 +3,7 @@
 #include <json.hpp>
 #include <string>
 
-#include "adapter/types.hpp"
+#include "common/result.hpp"
 
 // 一条传输。上层(McpClient)只认下面四个动作,不知道对面是 HTTP 还是子进程。
 //
@@ -23,7 +23,7 @@ class ITransport
     virtual bool start(std::string& err) = 0;
 
     // 发一条并等到 id 匹配的响应。超时 / 断连返回 Err::Transport
-    virtual adapter::Result<nlohmann::json> request(const nlohmann::json& msg, int timeout_ms) = 0;
+    virtual Result<nlohmann::json> request(const nlohmann::json& msg, int timeout_ms) = 0;
 
     // 发通知,不等回复
     virtual bool notify(const nlohmann::json& msg, std::string& err) = 0;

@@ -1,8 +1,7 @@
-#include "adapter/openai/chat.hpp"
-
 #include <json.hpp>
 #include <memory>
 
+#include "adapter/openai/factory.hpp"
 #include "adapter/wire.hpp"
 #include "codec.hpp"
 

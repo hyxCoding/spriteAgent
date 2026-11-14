@@ -25,7 +25,11 @@ struct ToolEntry
     ToolFn fn;
 };
 
-// 把源码里写死的 schema 文本解析成对象,并补全 type / properties。
+// 补全 JSON Schema 必需的 type / properties,其余字段(required 之类)原样保留。
+// 内置工具和 MCP 工具共用这一份
+nlohmann::json normalize_schema(nlohmann::json schema);
+
+// 把源码里写死的 schema 文本解析成对象,再交给 normalize_schema。
 // 写错时打一行 stderr 并退化成"无参数工具" —— 项目不抛异常,但不能静默:
 // 静默退化的后果是工具照常出现在列表里、参数却全丢,比直接报错难查得多
 nlohmann::json make_schema(const char* text);

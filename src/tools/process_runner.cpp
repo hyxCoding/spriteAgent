@@ -5,7 +5,7 @@
 #include <thread>
 #include <vector>
 
-#include "encoding.hpp"
+#include "common/encoding.hpp"
 
 #ifdef _WIN32
 #ifndef NOMINMAX

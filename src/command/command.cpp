@@ -6,8 +6,8 @@
 #include <string>
 
 #include "agent.hpp"
+#include "common/str_util.hpp"
 #include "mcp/mcp_registry.hpp"
-#include "str_util.hpp"
 
 namespace
 {

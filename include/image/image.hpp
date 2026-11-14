@@ -13,6 +13,10 @@ class Image
    public:
     friend class ImageStitcher;
 
+    // 单边像素上限。对外公开:工具层校验参数时要用同一个数,
+    // 以前在 image_tool.cpp 里另抄了一份 8192,两边改一处就不同步了
+    static constexpr int MAX_IMAGE_DIMENSION = 8192;
+
     Image();
     Image(const std::string& path);
     ~Image() = default;
@@ -81,7 +85,6 @@ class Image
     std::vector<float> preprocess() const;
     bool rembg();
 
-    static constexpr int MAX_IMAGE_DIMENSION = 8192;
     static constexpr int NET_INPUT_H = 320;
     static constexpr int NET_INPUT_W = 320;
 

@@ -20,9 +20,6 @@ class ShellPolicy
 
     ShellVerdict check(const std::string& cmd) const;
 
-    // 交互确认:实现先留着,目前没有调用方(ShellTool 里 Ask 一律按拒绝处理)
-    bool confirm_interactive(const std::string& cmd) const;
-
     // 规则可增可清,方便按场景替换
     void add_deny(std::string pattern);
     void add_ask(std::string pattern);

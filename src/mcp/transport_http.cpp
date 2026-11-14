@@ -4,14 +4,12 @@
 #include <utility>
 #include <vector>
 
-#include "http_client.hpp"
+#include "common/http_client.hpp"
 #include "mcp/jsonrpc.hpp"
 
 namespace mcp
 {
 
-using adapter::Err;
-using adapter::make_error;
 using nlohmann::json;
 
 namespace
@@ -19,13 +17,6 @@ namespace
 
 // 单个响应体上限。MCP 的 tools/list 在工具特别多的 server 上能到几 MB
 constexpr std::size_t kMaxResponseBytes = 16 * 1024 * 1024;
-
-adapter::Result<json> ok_json(json value)
-{
-    adapter::Result<json> r;
-    r.value = std::move(value);
-    return r;
-}
 
 std::string header_of(const std::vector<std::pair<std::string, std::string>>& headers,
                       const std::string& name)
@@ -124,7 +115,7 @@ bool HttpTransport::start(std::string& err)
     return true;
 }
 
-adapter::Result<json> HttpTransport::request(const json& msg, int timeout_ms)
+Result<json> HttpTransport::request(const json& msg, int timeout_ms)
 {
     return post(msg, timeout_ms, /*expect_reply=*/true);
 }
@@ -153,7 +144,7 @@ bool HttpTransport::alive() const
     return !m_closed;
 }
 
-adapter::Result<json> HttpTransport::post(const json& msg, int timeout_ms, bool expect_reply)
+Result<json> HttpTransport::post(const json& msg, int timeout_ms, bool expect_reply)
 {
     if (m_closed)
         return make_error<json>(Err::Transport, "MCP 连接已关闭");
@@ -166,7 +157,7 @@ adapter::Result<json> HttpTransport::post(const json& msg, int timeout_ms, bool 
     if (!m_session_id.empty())
         req.headers.emplace_back("Mcp-Session-Id", m_session_id);
 
-    req.body = msg.dump(-1, ' ', false, json::error_handler_t::replace);
+    req.body = json_util::dump_safe(msg);
     req.read_timeout_sec = (timeout_ms <= 0) ? 60 : (timeout_ms + 999) / 1000;
     req.max_bytes = kMaxResponseBytes;
 
@@ -200,7 +191,7 @@ adapter::Result<json> HttpTransport::post(const json& msg, int timeout_ms, bool 
     }
 
     if (!expect_reply)
-        return ok_json(json::object());
+        return make_value(json::object());
 
     // 传输失败但 body 里已经有完整响应:服务端发完不关流时 curl 会超时中断,
     // 这条响应其实还是可用的,先捞一次再判失败
@@ -216,7 +207,7 @@ adapter::Result<json> HttpTransport::post(const json& msg, int timeout_ms, bool 
     }
 
     if (parsed)
-        return ok_json(std::move(out));
+        return make_value(std::move(out));
 
     if (!res.ok)
         return make_error<json>(Err::Transport, "MCP 请求失败: " + res.error);

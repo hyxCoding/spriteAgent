@@ -40,7 +40,16 @@ option(BUILD_EXAMPLES "Build examples" ON)
 # 如果像以前那样直接列在 add_executable 里,测试目标拿不到这些符号,
 # 只能把源文件再列一遍 —— 两份清单迟早会不一致。
 add_library(spriteAgent_core STATIC
-    src/encoding.cpp
+    # ---------- 基础层 ----------
+    # 无业务语义的公共设施:返回值、编码、文本、文件、base64、HTTP。
+    # 工具层 / MCP 层 / 适配层都只往下依赖它,不互相依赖
+    src/common/encoding.cpp
+    src/common/text.cpp
+    src/common/file_io.cpp
+    src/common/base64.cpp
+    src/common/image_format.cpp
+    src/common/http_client.cpp
+    # ---------- 领域层 ----------
     src/command/command.cpp
     src/image/image.cpp
     src/image/image_stitcher.cpp
@@ -53,11 +62,9 @@ add_library(spriteAgent_core STATIC
     src/tools/shell_policy.cpp
     src/tools/shell_tool.cpp
     src/agent.cpp
-    src/http_client.cpp
     src/llm_client.cpp
     # ---------- 适配层 ----------
     src/adapter/wire.cpp
-    src/adapter/mime.cpp
     src/adapter/factory.cpp
     src/adapter/openai/codec.cpp
     src/adapter/openai/chat.cpp

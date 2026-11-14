@@ -3,6 +3,8 @@
 #include <json.hpp>
 #include <string>
 
+#include "common/json_util.hpp"
+
 // JSON-RPC 2.0 的最小实现。这里只做编解码和报文分类,不碰传输、不碰状态 ——
 // HTTP 和 stdio 两条路必须共用同一份形状,所以只能是纯函数
 namespace mcp
@@ -71,7 +73,7 @@ inline std::string error_text(const nlohmann::json& j)
         return std::string();
 
     if (!it->is_object())
-        return it->dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
+        return json_util::dump_safe(*it);
 
     std::string out;
     const auto code = it->find("code");
@@ -83,7 +85,7 @@ inline std::string error_text(const nlohmann::json& j)
         out += msg->get<std::string>();
 
     if (out.empty())
-        out = it->dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
+        out = json_util::dump_safe(*it);
     return out;
 }
 

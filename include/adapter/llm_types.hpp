@@ -2,12 +2,13 @@
 
 #include <json.hpp>
 #include <string>
-#include <utility>
 #include <vector>
 
+#include "common/result.hpp"
+#include "common/tool_spec.hpp"
 #include "message/msg_base.hpp"
 
-// 适配层对外的领域类型。这里只放"要做什么事"的数据，
+// 适配层的领域类型:只放"要发什么请求、拿回什么结果"的数据。
 namespace adapter
 {
 
@@ -19,46 +20,6 @@ enum class Protocol
     Gemini,
 };
 
-// 失败分类。调用方需要区分"网络挂了"和"key 错了"
-enum class Err
-{
-    Ok,
-    Transport,    // 连不上 / 超时 / TLS 握手失败
-    Auth,         // 401 403，key 或权限问题
-    RateLimit,    // 429，可以退避后重试
-    Server,       // 5xx，服务端问题，可以重试
-    BadResponse,  // 不是 JSON、缺字段、200 里带 error 体
-    Unsupported,  // 当前协议没有这个能力
-    // 工具自身失败:参数不对、文件不存在、外部条件不满足。
-    // 和上面几项互不重叠 —— 工具内部调协议层失败时应当原样带上底层的 Err
-    // (key 错了就是 Auth),只有工具自己的判断才用这个
-    ToolFailed,
-};
-
-// 统一返回包。项目里不抛异常，所有失败都走这里。
-template <typename T>
-struct Result
-{
-    Err err = Err::Ok;
-    std::string detail;  // 给人看的一句话，直接进 tool result 或日志
-    T value{};
-
-    explicit operator bool() const
-    {
-        return err == Err::Ok;
-    }
-};
-
-// 造一个失败结果，省得每处都写三行
-template <typename T>
-Result<T> make_error(Err e, std::string detail)
-{
-    Result<T> r;
-    r.err = e;
-    r.detail = std::move(detail);
-    return r;
-}
-
 // token 用量。各协议字段名不同，由各自的 codec 填成这个统一形状；
 // 拿不到时 valid=false，由上层决定要不要按字符数粗估兜底
 struct Usage
@@ -69,23 +30,13 @@ struct Usage
     bool valid = false;
 };
 
-// 工具声明。parameters 是已解析好的 JSON Schema，与协议无关；
-// 各协议自己包成 {type:"function",...} / {name,input_schema} / functionDeclarations。
-// Tools::get_tools() 返回的就是这个类型的数组(tools.hpp 里以 ToolInfos 别名对外)，
-// Agent 原样交给 ChatRequest::tools，中间不做任何转换。
-// 存 JSON 而不是文本：以前每次请求都要 parse 一遍，而且写错时协议层只能静默跳过
-struct ToolSpec
-{
-    std::string name;
-    std::string description;
-    nlohmann::json parameters;
-};
-
 // ---------- 文本对话 ----------
 // messages 指向上层的上下文，不拷贝
 struct ChatRequest
 {
     const std::vector<msg::Message>* messages = nullptr;
+    // 工具声明是 common 里的 ToolSpec,适配层只负责包成各协议的形状,
+    // 不拥有也不生产它
     const std::vector<ToolSpec>* tools = nullptr;
 };
 

@@ -4,7 +4,7 @@
 #include <string>
 #include <vector>
 
-#include "adapter/types.hpp"
+#include "common/result.hpp"
 #include "mcp/mcp_types.hpp"
 #include "mcp/transport.hpp"
 
@@ -29,7 +29,7 @@ class McpClient
     bool list_tools(std::vector<ToolDef>& out);
 
     // 调用。args_json 是模型给的 arguments 原文,必须是 JSON 对象
-    adapter::Result<std::string> call_tool(const std::string& name, const std::string& args_json);
+    Result<std::string> call_tool(const std::string& name, const std::string& args_json);
 
     // 断开并回到 Idle,下次 connect 重新握手。/mcp enable 用它做重连
     void reset();
@@ -44,13 +44,8 @@ class McpClient
         return m_last_error;
     }
 
-    const ServerConfig& config() const
-    {
-        return m_cfg;
-    }
-
    private:
-    adapter::Result<nlohmann::json>
+    Result<nlohmann::json>
     rpc(const std::string& method, const nlohmann::json& params, int timeout_ms);
 
     void fail(const std::string& why);

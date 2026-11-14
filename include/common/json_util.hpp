@@ -127,4 +127,12 @@ inline bool get_bool_opt(const nlohmann::json& j, const char* key, bool def, boo
     return true;
 }
 
+// 不抛异常的 dump:非法 UTF-8 换成 U+FFFD。
+// 请求体、工具结果、错误体都可能带脏字节(文件内容、网关返回的 HTML),
+// 任何一处都不该让 dump 抛出去。这串参数以前在 8 个地方各写一遍
+inline std::string dump_safe(const nlohmann::json& j, int indent = -1)
+{
+    return j.dump(indent, ' ', false, nlohmann::json::error_handler_t::replace);
+}
+
 }  // namespace json_util

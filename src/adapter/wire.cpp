@@ -1,13 +1,13 @@
 #include "adapter/wire.hpp"
 
 #include <iostream>
-#include <json.hpp>
 #include <optional>
 #include <utility>
 
-#include "encoding.hpp"
-#include "http_client.hpp"
-#include "str_util.hpp"
+#include "common/http_client.hpp"
+#include "common/str_util.hpp"
+#include "common/text.hpp"
+#include "common/json_util.hpp"
 
 using nlohmann::json;
 
@@ -16,16 +16,6 @@ namespace adapter
 
 namespace
 {
-
-// 错误体可能是一大段 HTML(网关报错)，全塞进 detail 会把日志和模型上下文都撑爆。
-// 必须按 UTF-8 字符边界截断:detail 会原样回到调用方、再进模型上下文，
-// 按字节 substr 会把中文/emoji 切成半个，留下非法 UTF-8
-std::string clip(const std::string& s, std::size_t n)
-{
-    if (s.size() <= n)
-        return s;
-    return encoding::clip_utf8(s, n) + "...(已截断)";
-}
 
 // 按点号路径取一个值："error.message" -> resp["error"]["message"]
 // 取不到返回 nullopt，中间任何一层不是对象也返回 nullopt
@@ -117,7 +107,7 @@ Result<json> Wire::post_json(const std::string& suffix, const json& body) const
         hreq.headers.push_back(h);
     // error_handler_t::replace：非法 UTF-8 换成 U+FFFD 而不是抛异常。
     // 请求体里任何一处编码不合法都不该让进程 abort(输入/文件内容都可能是 GBK)
-    hreq.body = payload->dump(-1, ' ', false, json::error_handler_t::replace);
+    hreq.body = json_util::dump_safe(*payload);
     hreq.read_timeout_sec = m_info.read_timeout_sec;
 
     // 2. 发请求
@@ -141,7 +131,8 @@ Result<json> Wire::post_json(const std::string& suffix, const json& body) const
                   << "ms 首字节=" << hres.first_byte_ms << "ms 已收=" << hres.body.size()
                   << "B 请求体=" << hreq.body.size() << "B 模型=" << m_cfg.model << " " << hres.body
                   << "\n";
-        return make_error<json>(classify(hres.status), clip(hres.body, 2000));
+        return make_error<json>(classify(hres.status),
+                                text::clip_mark(hres.body, 2000, "...(已截断)"));
     }
 
     // 3. 解析响应体
@@ -149,7 +140,7 @@ Result<json> Wire::post_json(const std::string& suffix, const json& body) const
     if (resp.is_discarded() || !resp.is_object())
     {
         std::cerr << "[JSON 解析失败] " << hres.body << "\n";
-        return make_error<json>(Err::BadResponse, clip(hres.body, 2000));
+        return make_error<json>(Err::BadResponse, text::clip_mark(hres.body, 2000, "...(已截断)"));
     }
 
     // 200 里带 error 体的情况不少见(有些网关这么干)，探一下
@@ -161,9 +152,7 @@ Result<json> Wire::post_json(const std::string& suffix, const json& body) const
                                                        : err_field->dump());
     }
 
-    Result<json> out;
-    out.value = std::move(resp);
-    return out;
+    return make_value(std::move(resp));
 }
 
 Result<std::string> Wire::get_bytes(const std::string& url) const
@@ -192,15 +181,14 @@ Result<std::string> Wire::get_bytes(const std::string& url) const
     {
         std::cerr << "[图片下载 HTTP " << hres.status << "] 地址=" << hreq.url << "\n";
         // 错误体多半是一大段 HTML，截断后再往上传
-        return make_error<std::string>(classify(hres.status), clip(hres.body, 500));
+        return make_error<std::string>(classify(hres.status),
+                                       text::clip_mark(hres.body, 500, "...(已截断)"));
     }
 
     if (hres.body.empty())
         return make_error<std::string>(Err::BadResponse, "下载到的内容为空");
 
-    Result<std::string> out;
-    out.value = std::move(hres.body);
-    return out;
+    return make_value(std::move(hres.body));
 }
 
 }  // namespace adapter

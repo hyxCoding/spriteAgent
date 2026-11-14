@@ -25,10 +25,6 @@ class Agent
     Agent(bool is_subagent = false);
     ~Agent() = default;
 
-    bool is_empty() const
-    {
-        return m_clients.empty();
-    }
     LLMClient current_client() const
     {
         return m_clients[m_current_client];

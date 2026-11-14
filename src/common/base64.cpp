@@ -1,11 +1,10 @@
-#include "adapter/mime.hpp"
+#include "common/base64.hpp"
 
 #include <array>
+#include <cctype>
 #include <cstddef>
 
-#include "str_util.hpp"
-
-namespace adapter
+namespace base64
 {
 
 namespace
@@ -31,46 +30,7 @@ std::array<unsigned char, 256> make_decode_table()
 
 }  // namespace
 
-std::string mime_from_path(const std::string& path)
-{
-    const std::string ext = str::file_ext(path);
-    if (ext.empty())
-        return "application/octet-stream";
-
-    if (ext == "png")
-        return "image/png";
-    if (ext == "jpg" || ext == "jpeg")
-        return "image/jpeg";
-    if (ext == "gif")
-        return "image/gif";
-    if (ext == "webp")
-        return "image/webp";
-    if (ext == "bmp")
-        return "image/bmp";
-    if (ext == "wav")
-        return "audio/wav";
-    if (ext == "mp3")
-        return "audio/mpeg";
-    return "application/octet-stream";
-}
-
-std::string make_data_url(const std::string& mime, const std::string& base64)
-{
-    return "data:" + mime + ";base64," + base64;
-}
-
-std::string strip_data_url(const std::string& s)
-{
-    if (s.compare(0, 5, "data:") != 0)
-        return s;
-
-    const auto comma = s.find(',');
-    if (comma == std::string::npos)
-        return s;
-    return s.substr(comma + 1);
-}
-
-std::optional<std::string> base64_decode(const std::string& s)
+std::optional<std::string> decode(const std::string& s)
 {
     static const std::array<unsigned char, 256> table = make_decode_table();
 
@@ -103,7 +63,7 @@ std::optional<std::string> base64_decode(const std::string& s)
     return out;
 }
 
-std::string base64_encode(const std::string& s)
+std::string encode(const std::string& s)
 {
     static const char* alphabet =
         "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -146,4 +106,9 @@ std::string base64_encode(const std::string& s)
     return out;
 }
 
-}  // namespace adapter
+std::string data_url(const std::string& mime, const std::string& encoded)
+{
+    return "data:" + mime + ";base64," + encoded;
+}
+
+}  // namespace base64

@@ -1,13 +1,12 @@
-#include "adapter/openai/image.hpp"
-
 #include <json.hpp>
 #include <memory>
 #include <utility>
 
-#include "adapter/mime.hpp"
+#include "adapter/openai/factory.hpp"
 #include "adapter/wire.hpp"
 #include "codec.hpp"
-#include "str_util.hpp"
+#include "common/base64.hpp"
+#include "common/str_util.hpp"
 
 using nlohmann::json;
 
@@ -59,14 +58,14 @@ class OpenAIImageGen final : public IImageGen
         {
             if (req.images.size() == 1)
             {
-                body["image"] =
-                    make_data_url(req.images.front().mime, base64_encode(req.images.front().data));
+                body["image"] = base64::data_url(req.images.front().mime,
+                                                 base64::encode(req.images.front().data));
             }
             else
             {
                 json images = json::array();
                 for (const auto& img : req.images)
-                    images.push_back(make_data_url(img.mime, base64_encode(img.data)));
+                    images.push_back(base64::data_url(img.mime, base64::encode(img.data)));
                 body["image"] = std::move(images);
             }
         }
@@ -102,7 +101,7 @@ class OpenAIImageGen final : public IImageGen
             }
 
             // base64 也在这里解掉:上层只该拿到能直接落盘的字节
-            auto decoded = base64_decode(payload);
+            auto decoded = base64::decode(payload);
             if (!decoded)
             {
                 return make_error<ImageGenResponse>(Err::BadResponse,
@@ -120,9 +119,7 @@ class OpenAIImageGen final : public IImageGen
         }
 
         out.usage = decode_usage(resp);
-        Result<ImageGenResponse> res_out;
-        res_out.value = std::move(out);
-        return res_out;
+        return make_value(std::move(out));
     }
 
    private:

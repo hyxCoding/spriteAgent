@@ -3,15 +3,13 @@
 #include <cstddef>
 #include <utility>
 
-#include "encoding.hpp"
-#include "json_util.hpp"
+#include "common/json_util.hpp"
+#include "common/text.hpp"
 #include "mcp/jsonrpc.hpp"
 
 namespace mcp
 {
 
-using adapter::Err;
-using adapter::make_error;
 using nlohmann::json;
 
 namespace
@@ -22,15 +20,6 @@ constexpr std::size_t kMaxToolText = 32 * 1024;
 
 // 分页硬上限。服务端回 nextCursor 就继续要,但别让一个坏 server 把循环拖死
 constexpr int kMaxToolPages = 20;
-
-std::string human_size(std::size_t n)
-{
-    if (n < 1024)
-        return std::to_string(n) + " B";
-    if (n < 1024 * 1024)
-        return std::to_string(n / 1024) + " KB";
-    return std::to_string(n / (1024 * 1024)) + " MB";
-}
 
 // tools/call 的结果归一化成一段文本。
 // 图片 / 音频不塞 base64 —— 一张图几百 KB,进上下文既没用又贵,只写一句说明。
@@ -50,7 +39,7 @@ std::string normalize_result(const json& result, bool& is_error)
         {
             if (!item.is_object())
             {
-                text += item.dump(-1, ' ', false, json::error_handler_t::replace);
+                text += json_util::dump_safe(item);
                 text.push_back('\n');
                 continue;
             }
@@ -71,7 +60,7 @@ std::string normalize_result(const json& result, bool& is_error)
                 std::size_t bytes = 0;
                 if (item.contains("data") && item["data"].is_string())
                     bytes = item["data"].get<std::string>().size();
-                text += "[" + type + " " + mime + ", " + human_size(bytes) + ", 已省略]";
+                text += "[" + type + " " + mime + ", " + text::human_size(bytes) + ", 已省略]";
             }
             else if (type == "resource")
             {
@@ -82,18 +71,18 @@ std::string normalize_result(const json& result, bool& is_error)
             }
             else
             {
-                text += item.dump(-1, ' ', false, json::error_handler_t::replace);
+                text += json_util::dump_safe(item);
             }
             text.push_back('\n');
         }
     }
     else if (result.contains("structuredContent"))
     {
-        text = result["structuredContent"].dump(2, ' ', false, json::error_handler_t::replace);
+        text = json_util::dump_safe(result["structuredContent"], 2);
     }
     else
     {
-        text = result.dump(2, ' ', false, json::error_handler_t::replace);
+        text = json_util::dump_safe(result, 2);
     }
 
     while (!text.empty() && text.back() == '\n')
@@ -104,8 +93,8 @@ std::string normalize_result(const json& result, bool& is_error)
 
     if (text.size() > kMaxToolText)
     {
-        text = encoding::clip_utf8(text, kMaxToolText);
-        text += "\n...[已截断,仅保留前 " + std::to_string(kMaxToolText) + " 字节]";
+        const std::string note = "\n...[已截断,仅保留前 " + std::to_string(kMaxToolText) + " 字节]";
+        text = text::clip_mark(text, kMaxToolText, note.c_str());
     }
 
     return text;
@@ -235,8 +224,7 @@ bool McpClient::list_tools(std::vector<ToolDef>& out)
     return true;
 }
 
-adapter::Result<std::string> McpClient::call_tool(const std::string& name,
-                                                  const std::string& args_json)
+Result<std::string> McpClient::call_tool(const std::string& name, const std::string& args_json)
 {
     if (m_state != ConnState::Ready)
     {
@@ -260,10 +248,7 @@ adapter::Result<std::string> McpClient::call_tool(const std::string& name,
         if (res.err == Err::Transport)
             fail(res.detail);
 
-        adapter::Result<std::string> out;
-        out.err = res.err;
-        out.detail = res.detail;
-        return out;
+        return make_error<std::string>(res.err, res.detail);
     }
 
     bool is_error = false;
@@ -274,9 +259,7 @@ adapter::Result<std::string> McpClient::call_tool(const std::string& name,
     if (is_error)
         return make_error<std::string>(Err::ToolFailed, std::move(text));
 
-    adapter::Result<std::string> out;
-    out.value = std::move(text);
-    return out;
+    return make_value(std::move(text));
 }
 
 void McpClient::reset()
@@ -289,7 +272,7 @@ void McpClient::reset()
     m_next_id = 1;
 }
 
-adapter::Result<json> McpClient::rpc(const std::string& method, const json& params, int timeout_ms)
+Result<json> McpClient::rpc(const std::string& method, const json& params, int timeout_ms)
 {
     if (!m_transport || !m_transport->alive())
         return make_error<json>(Err::Transport, "MCP server " + m_cfg.name + " 的连接不可用");
@@ -305,9 +288,7 @@ adapter::Result<json> McpClient::rpc(const std::string& method, const json& para
     if (it == res.value.end())
         return make_error<json>(Err::BadResponse, method + " 的响应里没有 result 字段");
 
-    adapter::Result<json> out;
-    out.value = *it;
-    return out;
+    return make_value(*it);
 }
 
 }  // namespace mcp
