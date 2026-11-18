@@ -656,8 +656,8 @@ ToolResult ImageTool::image_crop(const std::string& argument)
                          + " w=" + std::to_string(w) + " h=" + std::to_string(h) + ")");
     }
 
-    Image out = img.crop_new(x, y, w, h);
-    if (out.empty())
+    Image out = img;
+    if (!out.crop(x, y, w, h))
         return tool_fail("裁剪失败");
 
     if (!commit(out, t.out, e))
@@ -697,8 +697,9 @@ ToolResult ImageTool::image_resize(const std::string& argument)
     if (!load_image(t.in, img, e))
         return e;
 
-    Image out;
+    Image out = img;
     std::string how;
+    bool ok = false;
     if (has_w)
     {
         int w = 0;
@@ -708,7 +709,7 @@ ToolResult ImageTool::image_resize(const std::string& argument)
         if (w <= 0 || h <= 0)
             return tool_fail("w / h 必须大于 0");
 
-        out = img.resize_new(w, h);
+        ok = out.resize(w, h);
         how = "固定尺寸";
     }
     else
@@ -722,11 +723,11 @@ ToolResult ImageTool::image_resize(const std::string& argument)
         if (sx <= 0.0 || sy <= 0.0)
             return tool_fail("scale_x / scale_y 必须大于 0");
 
-        out = img.scale_new(static_cast<float>(sx), static_cast<float>(sy));
+        ok = out.scale(static_cast<float>(sx), static_cast<float>(sy));
         how = "按比例 " + num(sx) + "x" + num(sy);
     }
 
-    if (out.empty())
+    if (!ok)
         return tool_fail("缩放失败(目标尺寸需要落在 1-8192 之间)");
     if (!commit(out, t.out, e))
         return e;
@@ -761,8 +762,8 @@ ToolResult ImageTool::image_trim(const std::string& argument)
     }
 
     const std::string before = size_of(img);
-    Image out = img.trim_new();
-    if (out.empty())
+    Image out = img;
+    if (!out.trim())
     {
         return tool_fail("裁边失败(整张图都是透明的,没有可保留的内容)");
     }
@@ -818,10 +819,8 @@ ToolResult ImageTool::image_stitch(const std::string& argument)
                                  + ",请求 x=" + std::to_string(s.x) + " y=" + std::to_string(s.y)
                                  + " w=" + std::to_string(s.w) + " h=" + std::to_string(s.h) + ")");
             }
-            Image cropped = img.crop_new(s.x, s.y, s.w, s.h);
-            if (cropped.empty())
+            if (!img.crop(s.x, s.y, s.w, s.h))
                 return tool_fail(at + " 裁剪失败");
-            img = std::move(cropped);
         }
         frames.push_back(std::move(img));
     }

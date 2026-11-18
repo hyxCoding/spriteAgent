@@ -846,8 +846,8 @@ TEST(ImageTest, PixelOperationsLifecycle)
 
     // ---- 4) 裁正确区域,像素必须是红的 ----
     {
-        Image c = img.crop_new(2, 2, 4, 4);
-        ASSERT_FALSE(c.empty());
+        Image c = img;
+        ASSERT_TRUE(c.crop(2, 2, 4, 4));
         EXPECT_EQ(c.width(), 4);
         EXPECT_EQ(c.height(), 4);
 
@@ -866,8 +866,8 @@ TEST(ImageTest, PixelOperationsLifecycle)
 
     // ---- 5) trim 按 alpha 裁到包围盒 ----
     {
-        Image t = img.trim_new();
-        ASSERT_FALSE(t.empty());
+        Image t = img;
+        ASSERT_TRUE(t.trim());
         EXPECT_EQ(t.width(), 4) << "trim 应该裁到 (2,2)-(5,5)";
         EXPECT_EQ(t.height(), 4);
     }

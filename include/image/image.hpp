@@ -55,11 +55,6 @@ class Image
     bool trim();                               // 按 alpha 裁掉四周空白,要求 4 通道
     bool convertToRGBA();                      // 3 通道 -> 4 通道(alpha 全 255)
 
-    Image resize_new(int w, int h) const;
-    Image crop_new(int x, int y, int w, int h) const;
-    Image scale_new(float scale_x, float scale_y) const;
-    Image trim_new() const;
-
    private:
     struct StbiImageDeleter
     {
