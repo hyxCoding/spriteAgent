@@ -550,8 +550,7 @@ ToolResult ImageTool::image_info(const std::string& argument)
     out += "路径: " + path + "\n";
     out += "尺寸: " + size_of(img) + "\n";
     out += "通道: " + std::to_string(img.channels());
-    out += img.hasAlpha() ? "(含 alpha,可直接 trim / 去背景)\n"
-                          : "(无 alpha,trim 之前需要先转 RGBA)\n";
+    out += img.hasAlpha() ? "(含 alpha,可直接 trim)\n" : "(无 alpha,trim 之前需要先转 RGBA)\n";
     out += "格式: " + format_note(path) + "\n";
 
     const auto bytes = file_io::size(path);
@@ -778,44 +777,6 @@ ToolResult ImageTool::image_trim(const std::string& argument)
     if (added_alpha)
         msg += "\n提示:原图没有 alpha,已自动补成 4 通道(alpha 全不透明)";
     return tool_ok(msg + lossy_note(t.out));
-}
-
-ToolResult ImageTool::image_remove_bg(const std::string& argument)
-{
-    json j;
-    ToolResult e;
-    if (!parse_object(argument, j, e))
-        return e;
-
-    Target t;
-    if (!parse_target(j, t, e))
-        return e;
-
-    Image img;
-    if (!load_image(t.in, img, e))
-        return e;
-
-    // 模型不在时直接说清楚,别让模型反复重试一个注定失败的调用
-    const std::string model = Image::model_path();
-    std::error_code ec;
-    if (!fs::exists(encoding::to_path(model), ec))
-    {
-        return tool_fail("找不到去背景模型 " + model
-                         + "(相对当前工作目录),请把 u2netp.onnx 放到该路径");
-    }
-
-    Image out = img.removeBackground_new();
-    if (out.empty())
-    {
-        return tool_fail("去背景失败(模型加载失败或推理出错),原图未改动");
-    }
-
-    if (!commit(out, t.out, e))
-        return e;
-
-    return tool_ok("已去背景 " + t.in + " -> " + t.out + " (" + size_of(out)
-                   + ", 4 通道,背景已透明)\n建议再调 recognize_image 确认抠图效果"
-                   + lossy_note(t.out));
 }
 
 ToolResult ImageTool::image_stitch(const std::string& argument)

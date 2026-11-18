@@ -36,8 +36,7 @@ class ImageStitcher
     // (0.5,0.5) 内容中心 / (0.5,1.0) 脚底中心 / (0.5,0.0) 头顶中心
     bool setPivot(float px, float py);
 
-    // 拼接前是否自动裁掉四周空白,只裁边不动像素,默认开。
-    // 抠图有损,不在这里做 —— 请在 addImage 之前自己调 removeBackground
+    // 拼接前是否自动裁掉四周空白,只裁边不动像素,默认开
     void setAutoTrim(bool on)
     {
         m_auto_trim = on;

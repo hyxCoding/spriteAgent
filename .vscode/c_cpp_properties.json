@@ -5,7 +5,6 @@
             "includePath": [
                 "${workspaceFolder}/include",
                 "${workspaceFolder}/src",
-                "D:/third_party/onnxruntime-win-x64-1.19.0/include",
                 "D:/third_party/stb",
                 "D:/third_party/openssl-win64-v3.5.8/include",
                 "D:/third_party/nlohmann_json",

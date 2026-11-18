@@ -25,7 +25,7 @@ endif()
 
 # ========== 输出目录 ==========
 # 主程序和测试放到 build/<preset>/ 下同一个目录。
-# 好处是 onnxruntime.dll / libssl 这些运行时依赖只拷一份,两边的 exe 都能找到;
+# 好处是 libssl / libcurl 这些运行时依赖只拷一份,两边的 exe 都能找到;
 # 否则 tests/ 子目录里的测试 exe 会因为找不到 DLL 而起不来。
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
 

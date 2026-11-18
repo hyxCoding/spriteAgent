@@ -2,7 +2,7 @@
 // 后端模块测试(googletest)
 //
 // 覆盖:纯逻辑、本地文件 I/O、图像像素运算。
-// 不覆盖:网络、模型推理、Agent::run、控制台输入。
+// 不覆盖:网络、Agent::run、控制台输入。
 //
 // <stb_image.h> 只取声明,不定义 STB_IMAGE_IMPLEMENTATION ——
 // 实现已在 src/image/image.cpp 里,重复定义会撞符号。
@@ -1270,12 +1270,5 @@ TEST(ImageToolArgsTest, Validation)
         EXPECT_TRUE(starts_with(ok, "已拼接")) << ok;
         EXPECT_NE(ok.find("16x8"), std::string::npos) << ok;
         EXPECT_TRUE(std::filesystem::exists(encoding::to_path(out)));
-    }
-
-    // ---- image_remove_bg:模型缺失时要给出明确提示,不能反复重试 ----
-    {
-        Image::set_model_path(dir.file("definitely_missing_model.onnx"));
-        const std::string r = text_of(ImageTool::image_remove_bg(json{{"path", img}}.dump()));
-        EXPECT_NE(r.find("找不到去背景模型"), std::string::npos) << r;
     }
 }

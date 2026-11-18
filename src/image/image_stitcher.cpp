@@ -49,7 +49,7 @@ bool ImageStitcher::addImage(const Image& image)
         return true;
     }
 
-    // 3 通道图放进 4 通道图集:补 alpha,后面去背景/裁剪才有东西可判断
+    // 3 通道图放进 4 通道图集:补 alpha,后面裁剪才有东西可判断
     if (m_channels == 4 && image.channels() == 3)
     {
         Image converted = image;
@@ -122,7 +122,6 @@ bool ImageStitcher::stitch(const std::string& path)
     const std::size_t count = std::min(m_images.size(), static_cast<std::size_t>(m_image_count));
 
     // ---- 第一遍:拷贝一份帧(不动 m_images),可选裁边 ----
-    // 不做抠图:有损,且模型缺失时会静默失败。需要去背景请在 addImage 之前自己调
     std::vector<Image> frames;
     std::vector<std::size_t> slots;  // 每帧原本落在第几个格子
     frames.reserve(count);

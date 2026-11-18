@@ -1,13 +1,9 @@
 #include "image/image.hpp"
 
-#include <onnxruntime_cxx_api.h>
-
-#include <algorithm>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
-#include <vector>
 
 #include "common/encoding.hpp"
 #include "common/file_io.hpp"
@@ -81,82 +77,6 @@ bool write_image(int w, int h, int channels, const unsigned char* data, const st
 
     f.flush();
     return ok != 0 && f.good();
-}
-
-// 去背景模型路径。静态存储:必须和 session 的加载时机对齐
-std::string& model_path_storage()
-{
-    static std::string path = "models/u2netp.onnx";
-    return path;
-}
-
-// 进程内只保留一份 session。模型缺失/损坏时不抛,统一当作"没有去背景能力"
-struct RembgSession
-{
-    Ort::Env env{ORT_LOGGING_LEVEL_WARNING, "rembg"};
-    Ort::SessionOptions opts;
-    std::unique_ptr<Ort::Session> session;
-    std::string loaded_path;
-    std::string input_name;
-    std::string output_name;
-    std::string failed_path;  // 上次加载失败的路径:别每次调用都重试一遍
-
-    RembgSession()
-    {
-        opts.SetIntraOpNumThreads(4);
-        opts.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_ALL);
-    }
-};
-
-RembgSession& rembg_session()
-{
-    static RembgSession s;
-    return s;
-}
-
-bool ensure_session(const std::string& path)
-{
-    RembgSession& s = rembg_session();
-    if (s.session && s.loaded_path == path)
-        return true;
-    if (s.failed_path == path)
-        return false;
-
-    s.session.reset();
-    s.loaded_path.clear();
-    s.input_name.clear();
-    s.output_name.clear();
-    s.failed_path.clear();
-
-    try
-    {
-        std::unique_ptr<Ort::Session> session;
-#ifdef _WIN32
-        const std::wstring wpath = encoding::utf8_to_wide(path);
-        if (wpath.empty())
-        {
-            s.failed_path = path;
-            return false;
-        }
-        session = std::make_unique<Ort::Session>(s.env, wpath.c_str(), s.opts);
-#else
-        session = std::make_unique<Ort::Session>(s.env, path.c_str(), s.opts);
-#endif
-        Ort::AllocatorWithDefaultOptions allocator;
-        auto in = session->GetInputNameAllocated(0, allocator);
-        auto out = session->GetOutputNameAllocated(0, allocator);
-
-        s.input_name = in.get();
-        s.output_name = out.get();
-        s.session = std::move(session);
-        s.loaded_path = path;
-        return true;
-    }
-    catch (...)
-    {
-        s.failed_path = path;
-        return false;
-    }
 }
 
 }  // namespace
@@ -244,16 +164,6 @@ bool Image::save(int w, int h, int channels, const unsigned char* data, const st
         return false;
     }
     return write_image(w, h, channels, data, path);
-}
-
-void Image::set_model_path(const std::string& path)
-{
-    model_path_storage() = path;
-}
-
-std::string Image::model_path()
-{
-    return model_path_storage();
 }
 
 bool Image::load(const std::string& path)
@@ -415,15 +325,6 @@ bool Image::convertToRGBA()
     return true;
 }
 
-bool Image::removeBackground()
-{
-    if (empty() || !m_data)
-        return false;
-    if (!convertToRGBA())
-        return false;  // 3 通道图先补成 4 通道
-    return rembg();
-}
-
 bool Image::trim()
 {
     if (empty() || !m_data)
@@ -504,16 +405,6 @@ Image Image::scale_new(float scale_x, float scale_y) const
     return out;
 }
 
-Image Image::removeBackground_new() const
-{
-    if (empty())
-        return Image();
-    Image out = *this;
-    if (!out.removeBackground())
-        return Image();
-    return out;
-}
-
 Image Image::trim_new() const
 {
     if (empty())
@@ -522,119 +413,4 @@ Image Image::trim_new() const
     if (!out.trim())
         return Image();
     return out;
-}
-
-std::vector<float> Image::preprocess() const
-{
-    Image resized = resize_new(NET_INPUT_W, NET_INPUT_H);
-    if (resized.empty() || !resized.m_data)
-        return {};
-
-    const int ch = resized.m_channels;
-    if (ch < 3)
-        return {};
-
-    // 注意用 resized 的通道数,不是 this 的
-    const unsigned char* data = resized.m_data.get();
-    const std::size_t pixels = static_cast<std::size_t>(NET_INPUT_W) * NET_INPUT_H;
-
-    static const float kMean[3] = {0.485f, 0.456f, 0.406f};
-    static const float kStd[3] = {0.229f, 0.224f, 0.225f};
-
-    std::vector<float> res(3 * pixels);
-    for (std::size_t c = 0; c < 3; ++c)
-    {
-        for (std::size_t i = 0; i < pixels; ++i)
-        {
-            float v = static_cast<float>(data[i * static_cast<std::size_t>(ch) + c]) / 255.0f;
-            v = (v - kMean[c]) / kStd[c];
-            res[c * pixels + i] = v;
-        }
-    }
-    return res;
-}
-
-bool Image::rembg()
-{
-    if (empty() || !m_data || m_channels != 4)
-        return false;
-    if (!ensure_session(model_path()))
-        return false;
-
-    std::vector<float> input = preprocess();
-    if (input.empty())
-        return false;
-
-    RembgSession& s = rembg_session();
-    const int pixels = NET_INPUT_H * NET_INPUT_W;
-
-    try
-    {
-        std::vector<int64_t> shape = {1, 3, NET_INPUT_H, NET_INPUT_W};
-        Ort::MemoryInfo mem = Ort::MemoryInfo::CreateCpu(OrtArenaAllocator, OrtMemTypeDefault);
-        Ort::Value tensor = Ort::Value::CreateTensor<float>(
-            mem, input.data(), input.size(), shape.data(), shape.size());
-
-        const char* in_names[] = {s.input_name.c_str()};
-        const char* out_names[] = {s.output_name.c_str()};
-        auto outputs = s.session->Run(Ort::RunOptions{nullptr}, in_names, &tensor, 1, out_names, 1);
-        if (outputs.empty())
-            return false;
-
-        const std::size_t elems = outputs[0].GetTensorTypeAndShapeInfo().GetElementCount();
-        if (elems < static_cast<std::size_t>(pixels))
-            return false;
-
-        const float* mask = outputs[0].GetTensorMutableData<float>();
-        if (!mask)
-            return false;
-
-        // u2net 输出是 sigmoid 后的 0-1,直接 clamp 即可。
-        // min-max 拉伸会把最小值拉到 0,前景占满画面时边缘会凭空变透明
-        float lo = mask[0];
-        float hi = mask[0];
-        for (int i = 1; i < pixels; ++i)
-        {
-            lo = std::min(lo, mask[i]);
-            hi = std::max(hi, mask[i]);
-        }
-        const bool unit_range = (lo >= 0.0f && hi <= 1.0f);
-
-        std::vector<unsigned char> mask8(static_cast<std::size_t>(pixels));
-        for (int i = 0; i < pixels; ++i)
-        {
-            float v = mask[i];
-            if (!unit_range)
-                v = (v - lo) / (hi - lo + 1e-8f);
-            v = std::min(1.0f, std::max(0.0f, v));
-            mask8[static_cast<std::size_t>(i)] = static_cast<unsigned char>(v * 255.0f + 0.5f);
-        }
-
-        // mask 是 320x320,按最近邻映射回原图尺寸
-        unsigned char* dst = m_data.get();
-        for (int y = 0; y < m_height; ++y)
-        {
-            const int ny = y * NET_INPUT_H / m_height;
-            for (int x = 0; x < m_width; ++x)
-            {
-                const int nx = x * NET_INPUT_W / m_width;
-                const std::size_t idx =
-                    (static_cast<std::size_t>(y) * static_cast<std::size_t>(m_width)
-                     + static_cast<std::size_t>(x))
-                    * 4;
-                // 只减不增:原图已有的半透明(阴影、羽化边)不会被模型 mask 放大。
-                // 直接赋值会把原来的 alpha 全抹掉
-                unsigned char& alpha = dst[idx + 3];
-                alpha = std::min(
-                    alpha,
-                    mask8[static_cast<std::size_t>(ny) * static_cast<std::size_t>(NET_INPUT_W)
-                          + static_cast<std::size_t>(nx)]);
-            }
-        }
-        return true;
-    }
-    catch (...)
-    {
-        return false;  // 推理失败只当作没抠成,不往上抛
-    }
 }

@@ -32,11 +32,11 @@ env:
   # 改动任何一个依赖的版本都要同步改这个 key，否则缓存会拿到旧的一批
   # 这里写死 windows 而不是 runner.os：workflow 级 env 里 runner 上下文还没分配，
   # 用了会直接报 "Unrecognized named-value: 'runner'"。反正所有 job 都是 windows-latest。
-  DEPS_CACHE_KEY: windows-thirdparty-gtest1.18-json3.12-curl8.23-ort1.19-openssl3.5.8
+  DEPS_CACHE_KEY: windows-thirdparty-gtest1.18-json3.12-curl8.23-openssl3.5.8
 
 jobs:
   # ========== 1. 代码质量 ==========
-  # 跑在 Windows 上而不是 ubuntu：依赖里有 onnxruntime-win-x64 和 MSVC 版 OpenSSL，
+  # 跑在 Windows 上而不是 ubuntu：依赖里有 curl 源码包和 MSVC 版 OpenSSL，
   # ubuntu 上凑不齐 cmake/ThirdParty.cmake 要求的那套文件，configure 阶段就会挂。
   lint:
     runs-on: windows-latest
@@ -85,7 +85,7 @@ jobs:
           }
           Write-Host "headers 就绪"
 
-      - name: Fetch archives (googletest + curl + onnxruntime)
+      - name: Fetch archives (googletest + curl)
         shell: pwsh
         timeout-minutes: 15
         run: |
@@ -117,8 +117,6 @@ jobs:
           # 解压后的顶层目录是 curl-curl-8_23_0,Get-Dep 会统一改名成 curl-8.23.0
           Get-Dep "https://github.com/curl/curl/archive/refs/tags/curl-8_23_0.zip" `
                   "curl-8.23.0"
-          Get-Dep "https://github.com/microsoft/onnxruntime/releases/download/v1.19.0/onnxruntime-win-x64-1.19.0.zip" `
-                  "onnxruntime-win-x64-1.19.0"
           Write-Host "archives 就绪"
 
       - name: Fetch OpenSSL (prebuilt)
@@ -151,9 +149,6 @@ jobs:
               "$tp/nlohmann_json/json.hpp"
               "$tp/curl-8.23.0/include/curl/curl.h"
               "$tp/curl-8.23.0/CMakeLists.txt"
-              "$tp/onnxruntime-win-x64-1.19.0/include/onnxruntime_cxx_api.h"
-              "$tp/onnxruntime-win-x64-1.19.0/lib/onnxruntime.lib"
-              "$tp/onnxruntime-win-x64-1.19.0/lib/onnxruntime.dll"
               "$tp/openssl-win64-v3.5.8/include/openssl/ssl.h"
               "$tp/openssl-win64-v3.5.8/lib/VC/x64/MD/libssl.lib"
               "$tp/openssl-win64-v3.5.8/lib/VC/x64/MD/libcrypto.lib"
@@ -209,13 +204,13 @@ jobs:
           # 只处理命令行显式列出的文件，不会自己去扫数据库。
           #
           # 慢的真正原因不是"扫了第三方库的源文件"，而是每个 TU 都会把 src 里 include 的
-          # stb / json / curl / onnxruntime 头完整解析一遍 —— 这部分躲不掉，除非把那些
+          # stb / json / curl 头完整解析一遍 —— 这部分躲不掉，除非把那些
           # include 路径改成 SYSTEM（要改 CMake）。头文件"报不报"由 .clang-tidy 的
           # HeaderFilterRegex 控制，那边已经修好，不再从命令行覆盖。
           #
           # -n 1 -P $(nproc)：一个进程处理一个文件，并行度按 CPU 核数走。
           # windows-latest 是 4 核，比原来固定 2 路快接近一倍（内存也够，
-          # 单个 clang-tidy 解析 stb/json/onnxruntime 头大概几百 MB）。
+          # 单个 clang-tidy 解析 stb/json 头大概几百 MB）。
           #
           # --quiet + --extra-arg=-Wno-everything：只静音 clang 编译器自身的诊断，
           # 不影响 clang-tidy 的 check。第三方头能刷出几万条编译器警告，写进日志
@@ -351,7 +346,7 @@ jobs:
           }
           Write-Host "headers 就绪"
 
-      - name: Fetch archives (googletest + curl + onnxruntime)
+      - name: Fetch archives (googletest + curl)
         shell: pwsh
         timeout-minutes: 15
         run: |
@@ -382,8 +377,6 @@ jobs:
           # 解压后的顶层目录是 curl-curl-8_23_0,Get-Dep 会统一改名成 curl-8.23.0
           Get-Dep "https://github.com/curl/curl/archive/refs/tags/curl-8_23_0.zip" `
                   "curl-8.23.0"
-          Get-Dep "https://github.com/microsoft/onnxruntime/releases/download/v1.19.0/onnxruntime-win-x64-1.19.0.zip" `
-                  "onnxruntime-win-x64-1.19.0"
           Write-Host "archives 就绪"
 
       - name: Fetch OpenSSL (prebuilt)
@@ -414,9 +407,6 @@ jobs:
               "$tp/nlohmann_json/json.hpp"
               "$tp/curl-8.23.0/include/curl/curl.h"
               "$tp/curl-8.23.0/CMakeLists.txt"
-              "$tp/onnxruntime-win-x64-1.19.0/include/onnxruntime_cxx_api.h"
-              "$tp/onnxruntime-win-x64-1.19.0/lib/onnxruntime.lib"
-              "$tp/onnxruntime-win-x64-1.19.0/lib/onnxruntime.dll"
               "$tp/openssl-win64-v3.5.8/include/openssl/ssl.h"
               "$tp/openssl-win64-v3.5.8/lib/VC/x64/MD/libssl.lib"
               "$tp/openssl-win64-v3.5.8/lib/VC/x64/MD/libcrypto.lib"

@@ -1,6 +1,6 @@
 # spriteAgent
 
-C++17 命令行 AI 代理。对接 OpenAI / Anthropic / Gemini 协议,内置文件、Shell、图像工具,
+C++17 命令行 AI 代理。对接 OpenAI协议,内置文件、Shell、图像工具,
 可挂 MCP server,上下文超长时自动压缩。
 
 ## 构建
@@ -25,7 +25,6 @@ ctest --preset debug
 | `stb/` | 最新 | 图片读写(stb_image / stb_image_write) |
 | `nlohmann_json/` | 3.12.0 | JSON |
 | `curl-8.23.0/` | 8.23.0 | HTTP(从源码编) |
-| `onnxruntime-win-x64-1.19.0/` | 1.19.0 | u2net 去背景 |
 | `openssl-win64-v3.5.8/` | 3.5.8 | curl 的 TLS 后端 |
 | `googletest-1.18.0/` | 1.18.0 | 测试 |
 
@@ -45,7 +44,6 @@ ctest --preset debug
 | `system_prompt.json` | 是 | 主代理系统提示词 |
 | `subagent_system_prompt.json` | 否 | 子代理系统提示词 |
 | `mcp.json` | 否 | MCP server 列表,不存在即不启用 |
-| `models/u2netp.onnx` | 否 | `image_remove_bg` 需要 |
 
 ### config.json
 
@@ -115,7 +113,7 @@ ctest --preset debug
 | 计算 | `calculator_add` |
 | 文件 | `read_file`、`write_file`、`edit_file` |
 | Shell | `run_shell` |
-| 图像 | `image_info`、`image_convert`、`image_convert_rgba`、`image_crop`、`image_resize`、`image_trim`、`image_remove_bg`、`image_stitch` |
+| 图像 | `image_info`、`image_convert`、`image_convert_rgba`、`image_crop`、`image_resize`、`image_trim`、`image_stitch` |
 | 多模态 | `recognize_image`、`generate_image` |
 | 代理 | `spawn_subagent`(仅主代理) |
 

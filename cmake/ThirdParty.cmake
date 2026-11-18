@@ -14,7 +14,6 @@
 # 换机器时用 -DTHIRD_PARTY_DIR=... 覆盖即可
 set(THIRD_PARTY_DIR "D:/third_party" CACHE PATH "第三方库根目录")
 
-set(ONNXRUNTIME_ROOT "${THIRD_PARTY_DIR}/onnxruntime-win-x64-1.19.0")
 # 变量名故意不叫 OPENSSL_ROOT:CMake 3.27+ 的 CMP0144 把 <PACKAGENAME>_ROOT
 # 当成 find_package 的搜索根,叫 OPENSSL_ROOT 会被 curl 里的 find_package(OpenSSL)
 # 看到并报 "OPENSSL_ROOT is set ... find_package is ignoring the variable"。
@@ -34,10 +33,6 @@ set(_spriteagent_required
     "${CURL_ROOT}/include/curl/curl.h"
     "${CURL_ROOT}/CMakeLists.txt"
 
-    "${ONNXRUNTIME_ROOT}/include/onnxruntime_cxx_api.h"
-    "${ONNXRUNTIME_ROOT}/lib/onnxruntime.lib"
-    "${ONNXRUNTIME_ROOT}/lib/onnxruntime.dll"
-
     "${OPENSSL_HOME}/include/openssl/ssl.h"
     "${OPENSSL_HOME}/lib/VC/x64/MD/libssl.lib"
     "${OPENSSL_HOME}/lib/VC/x64/MD/libcrypto.lib"
@@ -53,18 +48,12 @@ foreach(_file IN LISTS _spriteagent_required)
     endif()
 endforeach()
 
-# ---------- stb / nlohmann_json / onnxruntime ----------
+# ---------- stb / nlohmann_json ----------
 # stb 要给测试用(测试里 include <stb_image.h> 读回像素),所以不能是 PRIVATE
 target_include_directories(spriteAgent_core PUBLIC
     ${THIRD_PARTY_DIR}/stb
     ${THIRD_PARTY_DIR}/nlohmann_json
-    ${ONNXRUNTIME_ROOT}/include
 )
-
-target_link_directories(spriteAgent_core PUBLIC
-    ${ONNXRUNTIME_ROOT}/lib
-)
-target_link_libraries(spriteAgent_core PUBLIC onnxruntime)
 
 # ---------- OpenSSL ----------
 # 这个包只带 MD(Release CRT)版,没有 MDd 目录。导入库本身不含 CRT 代码,
@@ -95,7 +84,7 @@ target_link_libraries(spriteAgent_core PUBLIC
 #   target_link_libraries(libcurl_static PRIVATE ${CURL_LIBS})
 # 是 PRIVATE,Windows 那批系统库(ws2_32 / wldap32 / normaliz / bcrypt 等)
 # 不会传递给链接者,缺哪个符号只能在链接 exe 时才炸。共享库把这些全封在
-# libcurl.dll 里,我们只要链导入库 + 拷 DLL —— 和 onnxruntime 完全一样的模式。
+# libcurl.dll 里,我们只要链导入库 + 拷 DLL。
 # 跨 DLL 边界只传 char*,不传 CRT 对象,所以 /MD 的 curl.dll 和 /MDd 的
 # Debug exe 混用没问题(和 OpenSSL 那几个 DLL 的情形相同)。
 #
@@ -168,9 +157,6 @@ target_link_libraries(spriteAgent_core PRIVATE libcurl_shared)
 add_custom_target(spriteagent_runtime_dlls
     # 这个目标可能比 exe 先跑,输出目录还不一定存在
     COMMAND ${CMAKE_COMMAND} -E make_directory
-        "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}"
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different
-        "${ONNXRUNTIME_ROOT}/lib/onnxruntime.dll"
         "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
         "${OPENSSL_BIN_DIR}/libssl-3-x64.dll"
