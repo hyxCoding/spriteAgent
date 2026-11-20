@@ -4,6 +4,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <utility>
 
 #include "common/encoding.hpp"
 #include "common/file_io.hpp"
@@ -86,6 +87,22 @@ Image::Image() = default;
 Image::Image(const std::string& path) : Image()
 {
     static_cast<void>(load(path));
+}
+
+// 接管一块现成的像素 buffer,不拷贝。参数不合法时把 data 一并释放,对象保持 empty()
+Image::Image(int w, int h, int channels, StbiImagePtr&& data) : m_data(std::move(data))
+{
+    if (w <= 0 || h <= 0 || w > MAX_IMAGE_DIMENSION || h > MAX_IMAGE_DIMENSION
+        || (channels != 3 && channels != 4) || !m_data)
+    {
+        m_data.reset();
+        return;
+    }
+
+    m_width = w;
+    m_height = h;
+    m_channels = channels;
+    m_is_valid = true;
 }
 
 Image::Image(const Image& other) : Image()
@@ -274,6 +291,55 @@ bool Image::crop(int x, int y, int w, int h)
     m_width = w;
     m_height = h;
     return true;
+}
+
+std::vector<Image> Image::crop_by_rects(const std::vector<Rect>& rects)
+{
+    std::vector<Image> out;
+    out.reserve(rects.size());
+
+    if (empty() || !m_data)
+    {
+        out.resize(rects.size());  // 源图无效,每个位置都是空 Image
+        return out;
+    }
+
+    const std::size_t ch = static_cast<std::size_t>(m_channels);
+    const std::size_t src_w = static_cast<std::size_t>(m_width);
+
+    for (const Rect& r : rects)
+    {
+        if (r.x < 0 || r.y < 0 || r.w <= 0 || r.h <= 0 || r.x > m_width || r.y > m_height
+            || r.w > MAX_IMAGE_DIMENSION || r.h > MAX_IMAGE_DIMENSION || r.w > m_width - r.x
+            || r.h > m_height - r.y)
+        {
+            out.emplace_back();  // 越界 / 非法矩形,该位置留空
+            continue;
+        }
+
+        const std::size_t w = static_cast<std::size_t>(r.w);
+        const std::size_t h = static_cast<std::size_t>(r.h);
+        const std::size_t row_bytes = w * ch;
+
+        StbiImagePtr buf(static_cast<unsigned char*>(malloc(row_bytes * h)));
+        if (!buf)
+        {
+            out.emplace_back();
+            continue;
+        }
+
+        // 逐行整块拷贝
+        const unsigned char* base = m_data.get() + static_cast<std::size_t>(r.y) * src_w * ch
+                                    + static_cast<std::size_t>(r.x) * ch;
+        for (std::size_t y = 0; y < h; ++y)
+        {
+            std::memcpy(buf.get() + y * row_bytes, base + y * src_w * ch, row_bytes);
+        }
+
+        out.push_back({r.w, r.h, m_channels, std::move(buf)});
+    }
+
+    return out;
 }
 
 bool Image::scale(float scale_x, float scale_y)

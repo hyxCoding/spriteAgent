@@ -20,7 +20,7 @@
 #include "common/str_util.hpp"
 #include "common/text.hpp"
 #include "image/image.hpp"
-#include "image/image_stitcher.hpp"
+#include "image/sprite.hpp"
 #include "llm_client.hpp"
 #include "tools/io_tools.hpp"
 #include "tools/tool_context.hpp"
@@ -37,6 +37,9 @@ constexpr long long kMaxDim = Image::MAX_IMAGE_DIMENSION;
 
 // 一次能拼多少帧。和行列上限不是一回事,所以单独命名
 constexpr std::size_t kMaxFrames = 4096;
+
+// 网格单边的行列上限。真正的天花板是单图尺寸上限,这里只是挡住明显的乱填
+constexpr int kMaxGridSide = 4096;
 
 // ---------- 参数解析 ----------
 // 辅助函数用 ToolResult& 回填失败原因(默认构造是 Ok),调用方统一写
@@ -827,22 +830,26 @@ ToolResult ImageTool::image_stitch(const std::string& argument)
 
     const int n = static_cast<int>(frames.size());
 
-    // ---- 通道数:没指定时,任一帧带 alpha 就用 4 ----
-    int channels = 3;
-    for (const auto& f : frames)
-    {
-        if (f.hasAlpha())
-        {
-            channels = 4;
-            break;
-        }
-    }
+    // ---- 通道数:图集只接受 4 通道 ----
+    const int channels = 4;
     if (j.contains("channels"))
     {
-        if (!json_util::get_int(j, "channels", channels))
+        int asked = 0;
+        if (!json_util::get_int(j, "channels", asked))
             return tool_fail("参数 channels 必须是整数");
-        if (channels != 3 && channels != 4)
-            return tool_fail("参数 channels 只能是 3 或 4");
+        if (asked != 4)
+            return tool_fail("图集只接受 4 通道,channels 只能是 4;请去掉该参数或改成 4");
+    }
+
+    // sprite::stitch 遇到非 4 通道的帧直接失败,这里提前说清楚是哪一帧
+    for (std::size_t i = 0; i < frames.size(); ++i)
+    {
+        if (!frames[i].hasAlpha())
+        {
+            return tool_fail("frames[" + std::to_string(i)
+                             + "] 不是 4 通道(没有 alpha),图集只接受 4 通道;"
+                               "请先用 image_convert_rgba 补 alpha");
+        }
     }
 
     // ---- 单帧格子尺寸:没指定就取所有帧里最大的 ----
@@ -897,10 +904,9 @@ ToolResult ImageTool::image_stitch(const std::string& argument)
     }
     if (rows <= 0 || cols <= 0)
         return tool_fail("无法确定网格行列数");
-    if (rows > ImageStitcher::MAX_GRID_SIDE || cols > ImageStitcher::MAX_GRID_SIDE)
+    if (rows > kMaxGridSide || cols > kMaxGridSide)
     {
-        return tool_fail("参数 rows / cols 超过上限 "
-                         + std::to_string(ImageStitcher::MAX_GRID_SIDE));
+        return tool_fail("参数 rows / cols 超过上限 " + std::to_string(kMaxGridSide));
     }
     if (rows * cols < n)
     {
@@ -938,30 +944,17 @@ ToolResult ImageTool::image_stitch(const std::string& argument)
     }
 
     // ---- 拼 ----
-    ImageStitcher st(rows, cols, frame_w, frame_h, channels);
-    if (!st.setFillRatio(fill))
-        return tool_fail("参数 fill_ratio 非法");
-    if (!st.setPivot(pivot_x, pivot_y))
-        return tool_fail("参数 pivot_x / pivot_y 必须在 0 到 1 之间");
-    st.setAutoTrim(auto_trim);
-
-    for (int i = 0; i < n; ++i)
-    {
-        if (!st.addImage(frames[static_cast<std::size_t>(i)]))
-        {
-            return tool_fail("frames[" + std::to_string(i) + "] 加入图集失败(通道数不匹配)");
-        }
-    }
-
     if (!IO::ensure_parent_dir(out_path, e))
         return e;
 
+    // 先拼到临时文件再改名,拼失败时目标文件一个字节都没动
     const std::string tmp = tmp_path_of(out_path);
-    if (!st.stitch(tmp))
+    if (!sprite::stitch(
+            frames, tmp, rows, cols, frame_w, frame_h, channels, fill, pivot_x, pivot_y, auto_trim))
     {
         std::error_code ignored;
         fs::remove(encoding::to_path(tmp), ignored);
-        return tool_fail("拼接失败(合并尺寸超限或写入临时文件失败)");
+        return tool_fail("拼接失败(合并尺寸超限、通道不匹配或写入临时文件失败)");
     }
     if (!promote(tmp, out_path, e))
         return e;
@@ -980,4 +973,93 @@ ToolResult ImageTool::image_stitch(const std::string& argument)
         msg += "\n提示:末尾有 " + std::to_string(empty_cells) + " 个空格子(已填背景色)";
     }
     return tool_ok(msg + lossy_note(out_path));
+}
+
+ToolResult ImageTool::image_register_bounds(const std::string& argument)
+{
+    json j;
+    ToolResult e;
+    if (!parse_object(argument, j, e))
+        return e;
+
+    Target t;
+    if (!parse_target(j, t, e))
+        return e;
+
+    int rows = 0;
+    int cols = 0;
+    int frames = 0;
+    if (!json_util::get_int(j, "rows", rows) || !json_util::get_int(j, "cols", cols)
+        || !json_util::get_int(j, "frames", frames))
+    {
+        return tool_fail("需要整数参数 rows / cols / frames:原图网格的行数、列数,以及实际帧数");
+    }
+    if (rows <= 0 || cols <= 0 || frames <= 0)
+        return tool_fail("rows / cols / frames 必须大于 0");
+    if (rows > kMaxGridSide || cols > kMaxGridSide)
+        return tool_fail("参数 rows / cols 超过上限 " + std::to_string(kMaxGridSide));
+    if (frames > rows * cols)
+    {
+        return tool_fail("网格放不下:" + std::to_string(rows) + " 行 x " + std::to_string(cols)
+                         + " 列最多 " + std::to_string(rows * cols)
+                         + " 帧,而 frames=" + std::to_string(frames));
+    }
+
+    float fill = 0.8f;
+    float pivot_x = 0.5f;
+    float pivot_y = 1.0f;  // 脚底中心:角色动画的默认锚点
+    if (!opt_ratio(j, "fill_ratio", fill, e))
+        return e;
+    if (!opt_ratio(j, "pivot_x", pivot_x, e))
+        return e;
+    if (!opt_ratio(j, "pivot_y", pivot_y, e))
+        return e;
+
+    Image img;
+    if (!load_image(t.in, img, e))
+        return e;
+
+    // 分割靠 alpha,没有 alpha 的图会一个包围盒都分不出来
+    if (!img.hasAlpha())
+    {
+        return tool_fail(
+            "帧对齐靠 alpha 分割,这张图没有 alpha;请先用 image_convert_rgba 补成 4 通道");
+    }
+
+    // register_bounds 读哪个路径就写回哪个路径,所以先把要读的内容复制到临时文件,
+    // 对齐成功后再原子替换目标 —— 失败时原图一个字节都没动
+    if (!IO::ensure_parent_dir(t.out, e))
+        return e;
+    const std::string tmp = tmp_path_of(t.out);
+    {
+        std::error_code ec;
+        fs::copy_file(encoding::to_path(t.in),
+                      encoding::to_path(tmp),
+                      fs::copy_options::overwrite_existing,
+                      ec);
+        if (ec)
+        {
+            e = tool_fail("无法创建临时文件 " + tmp + ": " + ec.message());
+            return e;
+        }
+    }
+
+    if (!sprite::register_bounds(tmp, rows, cols, frames, fill, pivot_x, pivot_y))
+    {
+        std::error_code ignored;
+        fs::remove(encoding::to_path(tmp), ignored);
+        return tool_fail("帧对齐失败(alpha 分割出的块数与 frames 不符、网格也放不下,或写入失败)");
+    }
+    if (!promote(tmp, t.out, e))
+        return e;
+
+    // 顺手读回来报个尺寸。读不出来不算失败 —— 文件已经写好了
+    Image out;
+    const std::string after = out.load(t.out) ? size_of(out) : std::string("未知");
+
+    std::string msg = "已对齐 " + std::to_string(frames) + " 帧: " + t.in + " (" + size_of(img)
+                      + ") -> " + t.out + " (" + after + ")";
+    msg += "\n网格: " + std::to_string(rows) + " 行 x " + std::to_string(cols) + " 列,对齐: pivot "
+           + num(pivot_x) + ", " + num(pivot_y) + ",fill_ratio " + num(fill);
+    return tool_ok(msg + lossy_note(t.out));
 }

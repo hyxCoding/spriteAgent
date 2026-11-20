@@ -3,12 +3,19 @@
 #include <cstdlib>
 #include <memory>
 #include <string>
+#include <vector>
+
+struct Rect
+{
+    int x;
+    int y;
+    int w;
+    int h;
+};
 
 class Image
 {
    public:
-    friend class ImageStitcher;
-
     // 单边像素上限,工具层校验参数时共用同一个数
     static constexpr int MAX_IMAGE_DIMENSION = 8192;
 
@@ -49,11 +56,18 @@ class Image
         return !m_is_valid;
     }
 
+    const unsigned char* data() const
+    {
+        return m_data.get();
+    }
+
     bool resize(int w, int h);                 // 最近邻,像素风要的就是这个
     bool crop(int x, int y, int w, int h);     // 裁剪
     bool scale(float scale_x, float scale_y);  // 按比例缩放
     bool trim();                               // 按 alpha 裁掉四周空白,要求 4 通道
     bool convertToRGBA();                      // 3 通道 -> 4 通道(alpha 全 255)
+
+    std::vector<Image> crop_by_rects(const std::vector<Rect>& rects);
 
    private:
     struct StbiImageDeleter
@@ -64,6 +78,8 @@ class Image
         }
     };
     using StbiImagePtr = std::unique_ptr<unsigned char, StbiImageDeleter>;
+
+    Image(int w, int h, int channels, StbiImagePtr&& data);
 
     int m_width = 0;
     int m_height = 0;

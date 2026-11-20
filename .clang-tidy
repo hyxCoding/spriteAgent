@@ -90,8 +90,9 @@ CheckOptions:
     value: CamelCase
   # 函数 / 变量 / 公有成员 / 常量 / namespace 一律不检查大小写(aNy_CasE)。
   # 原因是项目里命名风格本身就不统一,强行统一要改几十处代码和调用点:
-  #   - image 模块(image.hpp / image_stitcher.hpp)的函数是 camelCase
-  #     (addImage / setPivot / setAutoTrim),其余模块是 snake_case(to_utf8 / setup_console)
+  #   - image 模块里 Image 的方法是 camelCase(convertToRGBA / hasAlpha),
+  #     sprite.hpp 的自由函数是 snake_case(alpha_connected_bounds / stitch),
+  #     其余模块也是 snake_case(to_utf8 / setup_console)
   #   - 常量有的用 k 前缀(kMaxBytes / kReadChunk),有的用 UPPER_CASE(MAX_IMAGE_DIMENSION)
   #   - namespace 是 PascalCase(Calculator / Command / IO / ImageTool)
   # 原来这几项分别配了 camelBack / UPPER_CASE / lower_case,加起来报 115 条噪音。

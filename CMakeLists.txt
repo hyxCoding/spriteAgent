@@ -52,7 +52,7 @@ add_library(spriteAgent_core STATIC
     # ---------- 领域层 ----------
     src/command/command.cpp
     src/image/image.cpp
-    src/image/image_stitcher.cpp
+    src/image/sprite.cpp
     src/message/message.cpp
     src/tools/tools.cpp
     src/tools/calculator.cpp

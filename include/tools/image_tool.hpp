@@ -6,7 +6,7 @@
 
 struct ToolContext;
 
-// 图片工具。只负责"解析参数 -> 调 Image / ImageStitcher -> 写盘 -> 返回一句描述",
+// 图片工具。只负责"解析参数 -> 调 Image / sprite -> 写盘 -> 返回一句描述",
 // 不在这里做图像算法。
 //
 // 约定:
@@ -51,5 +51,10 @@ ToolResult image_trim(const std::string& argument);
 // channels/fill_ratio/pivot_x/pivot_y/auto_trim -> 按网格拼成一张图集。
 // frames 每项是图片路径,或 {path,x,y,w,h} 表示先从该图裁出这块矩形。
 ToolResult image_stitch(const std::string& argument);
+
+// {"path","rows","cols","frames","out_path"?} + 可选 fill_ratio/pivot_x/pivot_y
+// -> 帧对齐:按 alpha 分割出每帧的包围盒,裁掉多余空白后按统一缩放系数重拼,写回 path。
+// 分割出的块数与 frames 不符时退回 rows x cols 固定网格。要求 4 通道
+ToolResult image_register_bounds(const std::string& argument);
 
 }  // namespace ImageTool

@@ -26,7 +26,7 @@
 
 #include "common/encoding.hpp"
 #include "image/image.hpp"
-#include "image/image_stitcher.hpp"
+#include "image/sprite.hpp"
 #include "message/message.hpp"
 #include "tools/image_tool.hpp"
 #include "tools/io_tools.hpp"
@@ -960,7 +960,7 @@ TEST(ImageTest, PixelOperationsLifecycle)
 }
 
 // ===========================================================================
-// 7. ImageStitcher:统一缩放系数 + pivot 对齐
+// 7. sprite::stitch:统一缩放系数 + pivot 对齐
 //
 // 用两种尺寸差很多的帧,验证:
 //   * 所有帧共用一个 scale(不是各自缩到框里)
@@ -968,7 +968,7 @@ TEST(ImageTest, PixelOperationsLifecycle)
 // 下面的像素坐标是算出来的,注释里写了推导,改 stitch 时对照着看。
 // ===========================================================================
 
-TEST(ImageStitcherTest, UniformScaleAndPivotAlignment)
+TEST(SpriteStitchTest, UniformScaleAndPivotAlignment)
 {
     TempDir dir;
 
@@ -983,20 +983,16 @@ TEST(ImageStitcherTest, UniformScaleAndPivotAlignment)
     ASSERT_FALSE(a.empty());
     ASSERT_FALSE(b.empty());
 
+    const std::vector<Image> frames = {a, b};
+
     // 格子 6x6、2 列 1 行、fill=1.0
     //   box = 6x6, max_w = 12, max_h = 8
     //   统一 scale = min(6/12, 6/8) = 0.5
     //   A -> 2x4 ;B -> 6x2
     // 如果按每帧各自缩到框里,A 会变成 3x6 —— 那就是要防的"动画抖动"
     const std::string out_mid = dir.file("sheet_mid.png");
+    ASSERT_TRUE(sprite::stitch(frames, out_mid, 1, 2, 6, 6, 4, 1.0f, 0.5f, 0.5f, true));
     {
-        ImageStitcher st(1, 2, 6, 6, 4);
-        ASSERT_TRUE(st.setFillRatio(1.0f));
-        ASSERT_TRUE(st.setPivot(0.5f, 0.5f));
-        ASSERT_TRUE(st.addImage(a));
-        ASSERT_TRUE(st.addImage(b));
-        ASSERT_TRUE(st.stitch(out_mid)) << "拼接失败";
-
         Pixels p;
         ASSERT_TRUE(load_pixels(out_mid, p));
         EXPECT_EQ(p.w, 12);
@@ -1017,14 +1013,8 @@ TEST(ImageStitcherTest, UniformScaleAndPivotAlignment)
 
     // pivot = (0.5, 1.0) 脚底中心:A 落在 y=2..5,B 落在 y=4..5
     const std::string out_bottom = dir.file("sheet_bottom.png");
+    ASSERT_TRUE(sprite::stitch(frames, out_bottom, 1, 2, 6, 6, 4, 1.0f, 0.5f, 1.0f, true));
     {
-        ImageStitcher st(1, 2, 6, 6, 4);
-        ASSERT_TRUE(st.setFillRatio(1.0f));
-        ASSERT_TRUE(st.setPivot(0.5f, 1.0f));
-        ASSERT_TRUE(st.addImage(a));
-        ASSERT_TRUE(st.addImage(b));
-        ASSERT_TRUE(st.stitch(out_bottom));
-
         Pixels p;
         ASSERT_TRUE(load_pixels(out_bottom, p));
         EXPECT_EQ(px(p, 2, 2, 0), 255) << "A 应该贴到格子底部";
@@ -1036,87 +1026,57 @@ TEST(ImageStitcherTest, UniformScaleAndPivotAlignment)
 
     // pivot = (0,0) 左上对齐
     const std::string out_tl = dir.file("sheet_tl.png");
+    ASSERT_TRUE(sprite::stitch(frames, out_tl, 1, 2, 6, 6, 4, 1.0f, 0.0f, 0.0f, true));
     {
-        ImageStitcher st(1, 2, 6, 6, 4);
-        ASSERT_TRUE(st.setFillRatio(1.0f));
-        ASSERT_TRUE(st.setPivot(0.0f, 0.0f));
-        ASSERT_TRUE(st.addImage(a));
-        ASSERT_TRUE(st.addImage(b));
-        ASSERT_TRUE(st.stitch(out_tl));
-
         Pixels p;
         ASSERT_TRUE(load_pixels(out_tl, p));
         EXPECT_EQ(px(p, 0, 0, 0), 255) << "A 应该贴左上角";
         EXPECT_EQ(px(p, 6, 0, 2), 255) << "B 应该贴左上角";
     }
 
-    // ---- 参数校验 ----
-    {
-        ImageStitcher st(1, 2, 6, 6, 4);
-        EXPECT_TRUE(st.setFillRatio(0.0f));
-        EXPECT_TRUE(st.setFillRatio(1.0f));
-        EXPECT_FALSE(st.setFillRatio(-0.1f));
-        EXPECT_FALSE(st.setFillRatio(1.1f));
+    // ---- 参数校验:fill / pivot 必须落在 0 到 1 ----
+    EXPECT_FALSE(
+        sprite::stitch(frames, dir.file("bad1.png"), 1, 2, 6, 6, 4, -0.1f, 0.5f, 0.5f, true));
+    EXPECT_FALSE(
+        sprite::stitch(frames, dir.file("bad2.png"), 1, 2, 6, 6, 4, 1.1f, 0.5f, 0.5f, true));
+    EXPECT_FALSE(
+        sprite::stitch(frames, dir.file("bad3.png"), 1, 2, 6, 6, 4, 1.0f, -0.1f, 0.5f, true));
+    EXPECT_FALSE(
+        sprite::stitch(frames, dir.file("bad4.png"), 1, 2, 6, 6, 4, 1.0f, 0.5f, 1.1f, true));
 
-        EXPECT_TRUE(st.setPivot(0.0f, 0.0f));
-        EXPECT_TRUE(st.setPivot(1.0f, 1.0f));
-        EXPECT_FALSE(st.setPivot(-0.1f, 0.5f));
-        EXPECT_FALSE(st.setPivot(0.5f, 1.1f));
-    }
+    // ---- 只接受 4 通道:3 通道帧 / channels=3 都拒绝 ----
+    const std::string rgb3 = dir.file("rgb3.png");
+    ASSERT_TRUE(make_solid(rgb3, 4, 4, 3, 10, 20, 30, 255));
+    Image rgb(rgb3);
+    ASSERT_FALSE(rgb.empty());
+    EXPECT_FALSE(sprite::stitch(
+        std::vector<Image>{rgb}, dir.file("rgb3_out.png"), 1, 1, 6, 6, 4, 1.0f, 0.5f, 0.5f, true))
+        << "3 通道帧应该被拒绝";
+    EXPECT_FALSE(sprite::stitch(frames, dir.file("ch3.png"), 1, 2, 6, 6, 3, 1.0f, 0.5f, 0.5f, true))
+        << "channels 只接受 4";
 
-    // ---- 容量 ----
-    {
-        ImageStitcher st(1, 2, 6, 6, 4);
-        EXPECT_EQ(st.imageCount(), 2);
-        EXPECT_TRUE(st.addImage(a));
-        EXPECT_TRUE(st.addImage(a));
-        EXPECT_FALSE(st.addImage(a)) << "超过 rows*cols 应该拒绝";
-
-        // 已经加了两帧,不能把容量改小
-        EXPECT_FALSE(st.setImageCount(1));
-        EXPECT_TRUE(st.setImageCount(2));
-        EXPECT_FALSE(st.setImageCount(99));  // 超过 rows*cols
-    }
-
-    // ---- 通道:3 通道能进 4 通道图集,反过来不行 ----
-    {
-        const std::string rgb3 = dir.file("rgb3.png");
-        ASSERT_TRUE(make_solid(rgb3, 4, 4, 3, 10, 20, 30, 255));
-        Image rgb(rgb3);
-        ASSERT_FALSE(rgb.empty());
-
-        ImageStitcher st(1, 1, 6, 6, 4);
-        EXPECT_TRUE(st.addImage(rgb)) << "3 通道图应该能自动补 alpha 进 4 通道图集";
-    }
-    {
-        ImageStitcher st(1, 1, 6, 6, 3);
-        EXPECT_FALSE(st.addImage(a)) << "4 通道帧不能塞进 3 通道图集";
-    }
-
-    // ---- 非法构造 / 空图集 ----
-    {
-        ImageStitcher bad(0, 0, 0, 0, 4);
-        EXPECT_EQ(bad.imageCount(), 0);
-        EXPECT_FALSE(bad.addImage(a));
-        EXPECT_FALSE(bad.stitch(dir.file("never.png")));
-    }
-    {
-        ImageStitcher empty_st(1, 1, 6, 6, 4);
-        EXPECT_FALSE(empty_st.stitch(dir.file("never2.png"))) << "没有帧时不该写出文件";
-    }
-
-    // ---- 合并尺寸超单图上限 ----
-    {
-        ImageStitcher st(1, 2, 5000, 10, 4);  // 5000*2 = 10000 > 8192
-        ASSERT_TRUE(st.addImage(a));
-        EXPECT_FALSE(st.stitch(dir.file("too_wide.png")));
-    }
+    // ---- 空帧集 / 合并尺寸超单图上限 ----
+    EXPECT_FALSE(sprite::stitch(
+        std::vector<Image>{}, dir.file("never.png"), 1, 1, 6, 6, 4, 1.0f, 0.5f, 0.5f, true))
+        << "没有帧时不该写出文件";
+    EXPECT_FALSE(sprite::stitch(frames,
+                                dir.file("too_wide.png"),
+                                1,
+                                2,
+                                5000,
+                                10,
+                                4,
+                                1.0f,
+                                0.5f,
+                                0.5f,
+                                true))  // 5000*2 = 10000 > 8192
+        << "合并宽度超上限应该失败";
 }
 
 // ===========================================================================
 // 8. image_tool:参数校验(黑盒,只看返回文本的分支)
 //
-// 像素正确性已经在 Image / ImageStitcher 那两层测过了,这里只保证
+// 像素正确性已经在 Image / sprite::stitch 那两层测过了,这里只保证
 // "模型给了错的参数时,返回的是一句能指导下一步的报错,而不是崩掉"。
 // ===========================================================================
 
