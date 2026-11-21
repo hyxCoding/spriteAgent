@@ -34,6 +34,11 @@ env:
   # 用了会直接报 "Unrecognized named-value: 'runner'"。反正所有 job 都是 windows-latest。
   DEPS_CACHE_KEY: windows-thirdparty-gtest1.18-json3.12-curl8.23-openssl3.5.8
 
+  # clang-format / clang-tidy 统一版本。runner 镜像自带的 LLVM 落后于 MSVC 的 STL，
+  # 旧 clang-tidy 解析新版标准库头会直接失败；clang-format 则是跨版本会改排版。
+  # 两个都从 PyPI 装（该包按 LLVM 版本发 wheel），本地用同一版本才能和 CI 对齐。
+  CLANG_TOOLS_VERSION: 23.1.1
+
 jobs:
   # ========== 1. 代码质量 ==========
   # 跑在 Windows 上而不是 ubuntu：依赖里有 curl 源码包和 MSVC 版 OpenSSL，
@@ -41,15 +46,21 @@ jobs:
   lint:
     runs-on: windows-latest
     steps:
+      # 需要完整历史：clang-tidy 靠 git diff 找本次改动的文件，默认的浅克隆
+      # （fetch-depth: 1）拿不到基线提交，diff 会失败
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Setup MSVC
         uses: ilammy/msvc-dev-cmd@v1
 
-      # cppcheck 不在这里装，见下面 cppcheck 那步（官方 MSI 解包，choco 的包缺 cfg）
+      # 只要 ninja。LLVM 不装了：clang-format / clang-tidy 都改成从 PyPI 装指定版本，
+      # 镜像自带的那个版本跟不上 MSVC 的 STL，装了也用不上。
+      # cppcheck 也不在这里装，见下面那步（官方 MSI 解包，choco 的包缺 cfg）
       - name: Install tools
-        run: choco install llvm ninja -y --no-progress
+        run: choco install ninja -y --no-progress
 
       - name: Restore third_party
         uses: actions/cache@v4
@@ -174,14 +185,14 @@ jobs:
           -DBUILD_EXAMPLES=OFF
 
       # runner 预装的 /c/Program Files/LLVM/bin/clang-format.exe 版本跟着镜像走，
-      # 而 clang-format 跨版本会改变嵌套 braced-init-list 的排版：本地 23.1.1 排过的
-      # 代码，到 runner 上会被判 -Wclang-format-violations。所以这里从 PyPI 装同一个
-      # 版本（该包按 LLVM 版本发 wheel，win_amd64 是有的），保证两边 binary 一致。
+      # 而 clang-format 跨版本会改变嵌套 braced-init-list 的排版：本地排过的代码，
+      # 到 runner 上会被判 -Wclang-format-violations。所以从 PyPI 装同一个版本
+      # （该包按 LLVM 版本发 wheel，win_amd64 是有的），保证两边 binary 一致。
       - name: Install clang-format (pinned)
         timeout-minutes: 5
         shell: bash
         run: |
-          python -m pip install --quiet "clang-format==23.1.1"
+          python -m pip install --quiet "clang-format==$CLANG_TOOLS_VERSION"
           # pip 装的 console script 在 Python 的 Scripts 目录，不一定排在 LLVM 前面，
           # 所以直接把绝对路径拿出来用，不依赖 PATH 顺序
           CF="$(python -c 'import os, sysconfig; print(os.path.join(sysconfig.get_path("scripts"), "clang-format.exe").replace(os.sep, "/"))')"
@@ -195,32 +206,96 @@ jobs:
           find src include tests examples \( -name '*.cpp' -o -name '*.hpp' \) -print0 \
             | xargs -0 "$CLANG_FORMAT" --dry-run --Werror
 
-      - name: clang-tidy
+      # 和 clang-format 同一个理由：runner 自带的 clang-tidy 版本跟不上 MSVC 的 STL，
+      # 解析 <utility> / <chrono> 这些头会直接失败。PyPI 上按 LLVM 版本发 wheel，
+      # 装同一个版本，本地和 CI 的诊断结果才可比。
+      - name: Install clang-tidy (pinned)
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          python -m pip install --quiet "clang-tidy==$CLANG_TOOLS_VERSION"
+          CT="$(python -c 'import os, sysconfig; print(os.path.join(sysconfig.get_path("scripts"), "clang-tidy.exe").replace(os.sep, "/"))')"
+          "$CT" --version
+          echo "CLANG_TIDY=$CT" >> "$GITHUB_ENV"
+
+      - name: clang-tidy (changed .cpp only)
         timeout-minutes: 20
         shell: bash
         run: |
-          # 只分析 src/ 下的编译单元：third_party 和 build 下的源文件（gtest 那批）
-          # 不会进命令行。compile_commands.json 里虽然有 gtest 的条目，但 clang-tidy
-          # 只处理命令行显式列出的文件，不会自己去扫数据库。
+          set -euo pipefail
+
+          # ---------- 1. 定 diff 基线 ----------
+          # push 用 event.before，PR 用 base.sha。新分支 / 强推时 before 是全 0，
+          # 这时没有可用基线，退回全量：宁可慢一轮，也不能因为算不出 diff 就静默跳过
+          BASE=""
+          if [ "${GITHUB_EVENT_NAME}" = "pull_request" ]; then
+            BASE="${{ github.event.pull_request.base.sha }}"
+          else
+            BASE="${{ github.event.before }}"
+          fi
+
+          CHANGED="$RUNNER_TEMP/changed.txt"
+          if [ -n "$BASE" ] && [[ ! "$BASE" =~ ^0+$ ]] \
+             && git cat-file -e "${BASE}^{commit}" 2>/dev/null; then
+            echo "diff 基线: $BASE"
+            git diff --name-only --diff-filter=ACMR "$BASE" HEAD -- 'src/*.cpp' > "$CHANGED"
+          else
+            echo "没有可用基线，分析 src 下全部 .cpp"
+            find src -name '*.cpp' > "$CHANGED"
+          fi
+
+          # ---------- 2. 只留 compile_commands.json 里登记过的 ----------
+          # 新增 .cpp 却没加进 CMakeLists 时，clang-tidy 会报 "Compile command
+          # not found" 让整步失败。提前筛掉，这个问题留给编译去暴露更直接
+          jq -r '.[].file' build/lint/compile_commands.json \
+            | tr 'A-Z\\' 'a-z/' | sort -u > "$RUNNER_TEMP/known.txt"
+
+          TIDY_LIST="$RUNNER_TEMP/tidy.txt"
+          : > "$TIDY_LIST"
+          while IFS= read -r f; do
+            key="$(printf '%s' "${GITHUB_WORKSPACE}/${f}" | tr 'A-Z\\' 'a-z/')"
+            if grep -qxF "$key" "$RUNNER_TEMP/known.txt"; then
+              printf '%s\n' "$f" >> "$TIDY_LIST"
+            fi
+          done < "$CHANGED"
+
+          # 只改头文件时这里会是空的 —— 增量分析的固有代价：头文件的改动要等
+          # 引用它的 .cpp 下次被改才会被检查
+          if [ ! -s "$TIDY_LIST" ]; then
+            echo "本次没有改动 src 下的 .cpp，跳过 clang-tidy"
+            exit 0
+          fi
+          echo "待分析 $(wc -l < "$TIDY_LIST") 个文件:"
+          sed 's/^/  /' "$TIDY_LIST"
+
+          # ---------- 3. 第三方头按 SYSTEM 处理 ----------
+          # HeaderFilterRegex 只管"报不报"，clang 仍然会把 stb / json / curl 的头
+          # 完整解析并构造诊断，这才是慢的大头。-isystem 让它走系统头路径，
+          # 大部分诊断构造直接跳过。
           #
-          # 慢的真正原因不是"扫了第三方库的源文件"，而是每个 TU 都会把 src 里 include 的
-          # stb / json / curl 头完整解析一遍 —— 这部分躲不掉，除非把那些
-          # include 路径改成 SYSTEM（要改 CMake）。头文件"报不报"由 .clang-tidy 的
-          # HeaderFilterRegex 控制，那边已经修好，不再从命令行覆盖。
-          #
-          # -n 1 -P $(nproc)：一个进程处理一个文件，并行度按 CPU 核数走。
-          # windows-latest 是 4 核，比原来固定 2 路快接近一倍（内存也够，
-          # 单个 clang-tidy 解析 stb/json 头大概几百 MB）。
-          #
+          # 必须用 --extra-arg-before：这些目录在 compile_commands.json 里是 -I
+          # 进来的。头文件按搜索顺序第一次命中算 system 与否，-isystem 排在 -I
+          # 后面就不生效了
+          TP="${THIRD_PARTY_DIR//\\//}"
+          EXTRA=()
+          for d in \
+            "$TP/stb" \
+            "$TP/nlohmann_json" \
+            "$TP/curl-8.23.0/include" \
+            "$TP/openssl-win64-v3.5.8/include" \
+            "$TP/googletest-1.18.0/googletest/include"; do
+            if [ -d "$d" ]; then
+              EXTRA+=("--extra-arg-before=-isystem$d")
+            fi
+          done
+
           # --quiet + --extra-arg=-Wno-everything：只静音 clang 编译器自身的诊断，
-          # 不影响 clang-tidy 的 check。第三方头能刷出几万条编译器警告，写进日志
-          # 既占带宽又拖慢整步；本地 scripts/check.sh 也是这么做的。
+          # 不影响 clang-tidy 的 check；第三方头能刷出几万条编译器警告
           JOBS="$(nproc 2>/dev/null || echo 2)"
           echo "并行度: $JOBS"
-          find src \( -name '*.cpp' \) -print0 \
-            | xargs -0 -n 1 -P "$JOBS" \
-                "/c/Program Files/LLVM/bin/clang-tidy.exe" -p build/lint \
-                --quiet --extra-arg=-Wno-everything
+          xargs -a "$TIDY_LIST" -d '\n' -n 1 -P "$JOBS" \
+            "$CLANG_TIDY" -p build/lint --quiet \
+            --extra-arg=-Wno-everything "${EXTRA[@]}"
 
       - name: cppcheck
         timeout-minutes: 10
