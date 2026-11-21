@@ -228,29 +228,7 @@ bool Agent::load_config(const std::string& path)
     for (const auto& c : j["configs"])
     {
         LLMClient client;
-
-        // 整份配置收进 extra_body,再摘掉显式消费的字段,剩下的原样发出去。
-        // 摘漏了不会静默出错:重名字段会被 Wire 的重名检查拦住
-        client.config.extra_body = c;
-        for (const char* key : LLMConfig::consumed_keys())
-            client.config.extra_body.erase(key);
-
-        // 缺省值以 config.hpp 里的为准，这里只覆盖配置文件里写了的
-        client.config.context_length = c.value("context_length", 128) * 1024;  // 配置里单位是 K
-        client.config.compaction_threshold =
-            c.value("compaction_threshold", client.config.compaction_threshold);
-        client.config.protocol = c.value("protocol", client.config.protocol);
-
-        client.config.image_gen_return_kind =
-            c.value("image_gen_return_kind", client.config.image_gen_return_kind);
-
-        client.config.stream = c.value("stream", false);
-
-        // 尾部斜杠不在这里处理:拼 URL 是 Wire 的事,它每次都会去掉,只留一份实现
-        client.config.base_url = c.value("base_url", std::string());
-
-        client.config.model = c.value("model", "");
-        client.config.api_key = c.value("api_key", "");
+        client.config = LLMConfig::from_json(c);
         m_clients.push_back(std::move(client));
     }
 
@@ -327,7 +305,6 @@ ToolResult Agent::run_subagent(const std::string& argument, ToolContext& ctx)
 
     // 同步 debuger / reporter / 三个外部模型,让子代理能继续用当前的配置
     sub.set_debuger(m_debuger);
-    sub.set_reporter(m_reporter);
     sub.set_subagent_client(ctx.subagent_client);
     sub.set_vision_client(ctx.vision_client);
     sub.set_image_gen_client(ctx.image_gen_client);
@@ -434,9 +411,6 @@ std::string Agent::run(const std::string& user_input)
             tool_msg.tool_call_id = tc.id;
             m_msgs.push_back(std::move(tool_msg));
         }
-
-        if (m_reporter)
-            m_reporter(assistant_text);  // 汇报进度
     }
     return "未在规定次数内完成任务";
 }

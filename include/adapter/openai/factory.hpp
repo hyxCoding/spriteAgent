@@ -3,7 +3,7 @@
 #include <memory>
 
 #include "adapter/capability.hpp"
-#include "config.hpp"
+#include "llm_config.hpp"
 
 // OpenAI 协议族的两类客户端。对外只有两个工厂函数,实现类留在 .cpp 里,
 // 外部拿到的永远是 IChat / IImageGen。

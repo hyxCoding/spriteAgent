@@ -44,11 +44,6 @@ class Agent
         m_debuger = debuger;
     }
 
-    void set_reporter(const std::function<void(const std::string&)>& reporter)
-    {
-        m_reporter = reporter;
-    }
-
     // 思考过程增量回调。只有主代理挂:子代理在 run_subagent 里不传,拿不到思考过程
     void set_reasoning(const std::function<void(const std::string&)>& reasoning)
     {
@@ -121,11 +116,10 @@ class Agent
     ToolResult run_subagent(const std::string& argument, ToolContext& ctx);
 
     std::function<void(const nlohmann::json&)> m_debuger;
-    std::function<void(const std::string&)> m_reporter;   // 汇报进度
     std::function<void(const std::string&)> m_reasoning;  // 思考过程,只给主代理用
 
     bool m_isSubagent = false;
-    int m_max_turns = 200;
+    int m_max_turns;
     int m_current_client = 0;
     std::optional<msg::Message> m_system_prompt;
     std::vector<LLMClient> m_clients;

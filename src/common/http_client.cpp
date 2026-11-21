@@ -154,6 +154,14 @@ http::Response perform(const http::Request& req, bool use_post)
     http::Response res;
     const auto t0 = std::chrono::steady_clock::now();
 
+    // 取消默认值是为了逼调用方按流式 / 非流式分别给值,漏设就是随机超时,
+    // 这里直接挡住,免得排查时看不出是超时配置的问题
+    if (req.read_timeout_sec <= 0)
+    {
+        res.error = "read_timeout_sec 必须由调用方设成正数";
+        return res;
+    }
+
     // 下面有多个返回点,用 unique_ptr 管,避免漏 cleanup
     const auto curl_deleter = [](CURL* h) { curl_easy_cleanup(h); };
     std::unique_ptr<CURL, decltype(curl_deleter)> handle(curl_easy_init(), curl_deleter);

@@ -25,15 +25,6 @@ int main()
     std::vector<nlohmann::json> logs;
     agent.set_debuger([&logs](const nlohmann::json& j) { logs.push_back(j); });
 
-    agent.set_reporter(
-        [](const std::string& str)
-        {
-            if (!str.empty())
-            {
-                std::cout << "[过程]" << str << std::endl;
-            }
-        });
-
     // 思考过程:边生成边显示。SSE 分块会把多字节字符切开,攒够一个完整字符才输出,
     // 半截留在 pending 里等下一段 —— 直接打出去控制台上就是乱码
     std::string pending;

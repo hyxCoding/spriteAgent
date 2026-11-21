@@ -5,7 +5,7 @@
 #include <string>
 
 #include "adapter/capability.hpp"
-#include "config.hpp"
+#include "llm_config.hpp"
 
 // 按 (协议, 模态) 造客户端。协议不支持该模态时返回 nullptr
 namespace adapter

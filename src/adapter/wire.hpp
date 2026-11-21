@@ -10,7 +10,7 @@
 #include "adapter/llm_types.hpp"
 #include "common/http_client.hpp"
 #include "common/result.hpp"
-#include "config.hpp"
+#include "llm_config.hpp"
 
 // 【内部头】传输层：发 HTTP、判状态码、解析 JSON、探错误体、打日志这套与协议无关的动作。
 // 协议实现只负责拼 / 解 body。放在 src/ 下，库外 include 不到。
@@ -35,7 +35,12 @@ struct WireInfo
     // 错误体的点号路径，如 "error.message"；空表示不探
     std::string error_path = "error.message";
 
+    // 读超时(秒)。curl 的语义是"连续这么多秒平均速度低于 1 B/s 就判超时",
+    // 不是整个请求的硬上限。
+    // 非流式要等服务端全部生成完才开始回数据,首字节可能很晚
     long read_timeout_sec = 210;
+    // 流式正常每秒都有 chunk,但首 token 之前可能有一段思考期,不能设太短
+    long stream_read_timeout_sec = 20;
 };
 
 class Wire
@@ -67,9 +72,11 @@ class Wire
     }
 
    private:
-    // 合并 extra_body、拼 URL、加鉴权、序列化。两个入口共用，免得漏字段
+    // 合并 extra_body、拼 URL、加鉴权、序列化。两个入口共用，免得漏字段。
+    // 读超时由调用方给:流式和非流式差一个数量级
     Result<http::Request> build_request(const std::string& suffix,
-                                        const nlohmann::json& body) const;
+                                        const nlohmann::json& body,
+                                        long read_timeout_sec) const;
 
     LLMConfig m_cfg;
     WireInfo m_info;

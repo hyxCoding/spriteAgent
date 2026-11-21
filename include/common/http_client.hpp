@@ -16,7 +16,9 @@ struct Request
     std::string url;
     std::vector<std::pair<std::string, std::string>> headers;  // 名字: 值
     std::string body;                                          // 只有 post 用
-    long read_timeout_sec = 210;  // 连续这么多秒平均速度低于 1 B/s 就判超时
+    // 读超时(秒),必须由调用方设置。curl 的语义是"连续这么多秒平均速度
+    // 低于 1 B/s 就判超时",不是整个传输的硬上限。0 或负数会被拒绝
+    long read_timeout_sec;
     // 响应体上限,超了中止传输。0 表示不限。
     // 下载远程图片这种 URL 由服务端给的场景必须设,否则坏地址能吃光内存
     std::size_t max_bytes = 0;

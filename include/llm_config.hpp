@@ -27,6 +27,9 @@ struct LLMConfig
     // (model / messages / stream / tools / size)重名时直接报错,不静默覆盖
     nlohmann::json extra_body = nlohmann::json::object();
 
+    // 从配置文件里的一条读出来。缺省值以成员初始化为准,配置里写了的才覆盖
+    static LLMConfig from_json(const nlohmann::json& j);
+
     // 上面这些字段在配置文件里的键名。加载时整份配置塞进 extra_body,
     // 再把这几个键摘掉,剩下的原样发出去
     static std::vector<const char*> consumed_keys()

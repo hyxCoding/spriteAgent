@@ -71,7 +71,8 @@ Wire::Wire(LLMConfig cfg, WireInfo info) : m_cfg(std::move(cfg)), m_info(std::mo
 {
 }
 
-Result<http::Request> Wire::build_request(const std::string& suffix, const json& body) const
+Result<http::Request>
+Wire::build_request(const std::string& suffix, const json& body, long read_timeout_sec) const
 {
     // 0. 并入配置里的可选字段。重名直接报错,不静默覆盖 —— 否则配置写了 model 却没
     // 生效这类问题极难查。空容器是常态,这时不拷贝 body:上下文长的时候深拷贝不便宜
@@ -111,13 +112,13 @@ Result<http::Request> Wire::build_request(const std::string& suffix, const json&
     // error_handler_t::replace：非法 UTF-8 换成 U+FFFD 而不是抛异常。
     // 请求体里任何一处编码不合法都不该让进程 abort(输入/文件内容都可能是 GBK)
     hreq.body = json_util::dump_safe(*payload);
-    hreq.read_timeout_sec = m_info.read_timeout_sec;
+    hreq.read_timeout_sec = read_timeout_sec;
     return make_value(std::move(hreq));
 }
 
 Result<json> Wire::post_json(const std::string& suffix, const json& body) const
 {
-    auto built = build_request(suffix, body);
+    auto built = build_request(suffix, body, m_info.read_timeout_sec);
     if (!built)
         return make_error<json>(built.err, built.detail);
 
@@ -171,7 +172,7 @@ Result<bool> Wire::post_stream(const std::string& suffix,
                                const json& body,
                                const std::function<void(std::string_view)>& on_chunk) const
 {
-    auto built = build_request(suffix, body);
+    auto built = build_request(suffix, body, m_info.stream_read_timeout_sec);
     if (!built)
         return make_error<bool>(built.err, built.detail);
 
@@ -189,7 +190,7 @@ Result<bool> Wire::post_stream(const std::string& suffix,
                   << ") 耗时=" << hres.cost_ms << "ms"
                   << " 首字节=" << hres.first_byte_ms << "ms"
                   << " 已收=" << hres.body.size() << "B"
-                  << " 读超时=" << m_info.read_timeout_sec * 1000 << "ms"
+                  << " 读超时=" << m_info.stream_read_timeout_sec * 1000 << "ms"
                   << " 请求体=" << hreq.body.size() << "B"
                   << " 模型=" << m_cfg.model << "\n";
         return make_error<bool>(Err::Transport, hres.error);

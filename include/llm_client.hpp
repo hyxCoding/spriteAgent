@@ -2,7 +2,7 @@
 
 #include "adapter/llm_types.hpp"
 #include "common/result.hpp"
-#include "config.hpp"
+#include "llm_config.hpp"
 
 struct LLMClient
 {

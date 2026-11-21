@@ -63,6 +63,7 @@ add_library(spriteAgent_core STATIC
     src/tools/shell_tool.cpp
     src/agent.cpp
     src/llm_client.cpp
+    src/llm_config.cpp
     # ---------- 适配层 ----------
     src/adapter/wire.cpp
     src/adapter/factory.cpp
