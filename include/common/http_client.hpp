@@ -1,7 +1,9 @@
 #pragma once
 
 #include <cstddef>
+#include <functional>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -18,6 +20,10 @@ struct Request
     // 响应体上限,超了中止传输。0 表示不限。
     // 下载远程图片这种 URL 由服务端给的场景必须设,否则坏地址能吃光内存
     std::size_t max_bytes = 0;
+
+    // 非空 = 流式:每收到一段字节立刻回调,可能是半个字符或半行 JSON。
+    // 设了它以后 body 只留头部用于报错;回调与 curl_easy_perform 同线程,不用加锁
+    std::function<void(std::string_view)> on_chunk;
 };
 
 struct Response

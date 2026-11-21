@@ -49,6 +49,12 @@ class Agent
         m_reporter = reporter;
     }
 
+    // 思考过程增量回调。只有主代理挂:子代理在 run_subagent 里不传,拿不到思考过程
+    void set_reasoning(const std::function<void(const std::string&)>& reasoning)
+    {
+        m_reasoning = reasoning;
+    }
+
     // ---------- 工具运行时配置 ----------
     // 三个外部模型不设就跟随当前对话客户端。识图 / 生图 / 子代理常要换模型
     void set_subagent_client(const LLMClient& client)
@@ -115,7 +121,8 @@ class Agent
     ToolResult run_subagent(const std::string& argument, ToolContext& ctx);
 
     std::function<void(const nlohmann::json&)> m_debuger;
-    std::function<void(const std::string&)> m_reporter;  // 汇报进度
+    std::function<void(const std::string&)> m_reporter;   // 汇报进度
+    std::function<void(const std::string&)> m_reasoning;  // 思考过程,只给主代理用
 
     bool m_isSubagent = false;
     int m_max_turns = 200;

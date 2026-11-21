@@ -3,6 +3,7 @@
 #include <utility>
 
 #include "common/json_util.hpp"
+#include "common/text.hpp"
 
 using nlohmann::json;
 
@@ -323,6 +324,176 @@ Result<ChatResponse> decode_chat_response(const json& resp)
     Result<ChatResponse> res;
     res.value = std::move(out);
     return res;
+}
+
+// ---------- 流式解析 ----------
+
+StreamDecoder::StreamDecoder(std::function<void(const std::string&)> on_reasoning)
+    : m_on_reasoning(std::move(on_reasoning))
+{
+}
+
+void StreamDecoder::feed(std::string_view raw)
+{
+    if (!m_error.empty())
+        return;  // 已经坏了,后面的帧不再拼
+
+    m_pending.append(raw.data(), raw.size());
+
+    // 按 '\n' 切行,最后一段可能只有半行,留到下次
+    std::size_t begin = 0;
+    while (true)
+    {
+        const std::size_t nl = m_pending.find('\n', begin);
+        if (nl == std::string::npos)
+            break;
+
+        std::string line = m_pending.substr(begin, nl - begin);
+        begin = nl + 1;
+        if (!line.empty() && line.back() == '\r')
+            line.pop_back();  // CRLF
+        handle_line(line);
+    }
+    m_pending.erase(0, begin);
+}
+
+void StreamDecoder::handle_line(const std::string& line)
+{
+    if (line.empty() || line[0] == ':')
+        return;  // 空行 / 心跳注释
+
+    // 只认 data 行,event: / id: 用不上
+    if (line.rfind("data:", 0) != 0)
+        return;
+
+    std::string data = line.substr(5);
+    if (!data.empty() && data.front() == ' ')
+        data.erase(0, 1);  // "data: {json}" 和 "data:{json}" 都有
+    handle_frame(data);
+}
+
+void StreamDecoder::handle_frame(const std::string& data)
+{
+    if (data.empty() || data == "[DONE]")
+        return;
+
+    const json j = json::parse(data, nullptr, false);
+    if (j.is_discarded() || !j.is_object())
+    {
+        // 坏帧说明流已经破了,继续拼只会得到一条看着完整、实际残缺的消息,
+        // 而这条消息会被写进上下文
+        m_error = "流式帧解析失败: " + text::clip_mark(data, 200, "...");
+        return;
+    }
+
+    // usage 帧通常在最后,没有 choices
+    const Usage u = decode_usage(j);
+    if (u.valid)
+        m_usage = u;
+
+    const auto choices = j.find("choices");
+    if (choices == j.end() || !choices->is_array() || choices->empty())
+        return;
+
+    const json& choice = (*choices)[0];
+    if (!choice.is_object())
+        return;
+
+    std::string finish;
+    if (json_util::get_str_opt(choice, "finish_reason", finish) && !finish.empty())
+        m_finish_reason = finish;
+
+    const auto delta = choice.find("delta");
+    if (delta == choice.end() || !delta->is_object())
+        return;
+
+    // 正文只攒不回调,攒完随 ChatResponse 返回
+    std::string piece;
+    if (json_util::get_str_opt(*delta, "content", piece) && !piece.empty())
+        m_text += piece;
+
+    // 思考过程边生成边回调。DeepSeek / QwQ 用 reasoning_content,有的网关叫 reasoning
+    std::string reasoning;
+    if (!json_util::get_str_opt(*delta, "reasoning_content", reasoning) || reasoning.empty())
+    {
+        reasoning.clear();
+        json_util::get_str_opt(*delta, "reasoning", reasoning);
+    }
+    if (!reasoning.empty() && m_on_reasoning)
+        m_on_reasoning(reasoning);
+
+    const auto tcs = delta->find("tool_calls");
+    if (tcs != delta->end() && tcs->is_array())
+        merge_tool_calls(*tcs);
+}
+
+void StreamDecoder::merge_tool_calls(const json& arr)
+{
+    for (const auto& item : arr)
+    {
+        // 单次调用 index 恒为 0;一次调多个时是 0/1/2 且各帧交错到达,
+        // 不分组的话多个工具的 arguments 会串成一个坏 JSON
+        int index = 0;
+        json_util::get_int_opt(item, "index", index);
+        if (index < 0)
+            continue;  // 只有服务端发脏数据才会是负数,挡住 resize 撑爆
+
+        if (static_cast<std::size_t>(index) >= m_calls.size())
+            m_calls.resize(static_cast<std::size_t>(index) + 1);
+
+        ToolCall& slot = m_calls[static_cast<std::size_t>(index)];
+
+        // id / name 只在首帧出现,get_str_opt 缺字段时不动 out,直接传成员即可
+        json_util::get_str_opt(item, "id", slot.id);
+
+        // 标准写法嵌在 function 里,扁平写法直接放外面
+        const auto fn = item.find("function");
+        const json& body = (fn != item.end() && fn->is_object()) ? *fn : item;
+        json_util::get_str_opt(body, "name", slot.name);
+
+        std::string args;
+        json_util::get_str_opt(body, "arguments", args);
+        slot.arguments += args;  // 参数是碎片,必须追加
+    }
+}
+
+Result<ChatResponse> StreamDecoder::finish()
+{
+    if (!m_error.empty())
+        return make_error<ChatResponse>(Err::BadResponse, m_error);
+
+    // 最后一行可能没有换行结尾
+    if (!m_pending.empty())
+    {
+        std::string line = std::move(m_pending);
+        m_pending.clear();
+        if (!line.empty() && line.back() == '\r')
+            line.pop_back();
+        handle_line(line);
+    }
+
+    if (!m_error.empty())
+        return make_error<ChatResponse>(Err::BadResponse, m_error);
+
+    // 只出现过 index 没有 name 的空槽,丢掉
+    std::vector<ToolCall> calls;
+    calls.reserve(m_calls.size());
+    for (auto& tc : m_calls)
+    {
+        if (!tc.name.empty())
+            calls.push_back(std::move(tc));
+    }
+
+    if (m_text.empty() && calls.empty())
+        return make_error<ChatResponse>(Err::BadResponse, "流式响应没有解析出任何内容");
+
+    ChatResponse out;
+    out.message.role = Role::Assistant;  // 流式帧里 role 只在首帧出现,这里直接定死
+    out.message.text = std::move(m_text);
+    out.message.tool_calls = std::move(calls);
+    out.usage = m_usage;
+    out.finish_reason = std::move(m_finish_reason);
+    return make_value(std::move(out));
 }
 
 }  // namespace adapter::openai

@@ -71,7 +71,7 @@ Wire::Wire(LLMConfig cfg, WireInfo info) : m_cfg(std::move(cfg)), m_info(std::mo
 {
 }
 
-Result<json> Wire::post_json(const std::string& suffix, const json& body) const
+Result<http::Request> Wire::build_request(const std::string& suffix, const json& body) const
 {
     // 0. 并入配置里的可选字段。重名直接报错,不静默覆盖 —— 否则配置写了 model 却没
     // 生效这类问题极难查。空容器是常态,这时不拷贝 body:上下文长的时候深拷贝不便宜
@@ -80,16 +80,19 @@ Result<json> Wire::post_json(const std::string& suffix, const json& body) const
     if (!m_cfg.extra_body.is_null() && !m_cfg.extra_body.empty())
     {
         if (!m_cfg.extra_body.is_object())
-            return make_error<json>(Err::Unsupported, "config 里 extra_body 必须是 JSON 对象");
+        {
+            return make_error<http::Request>(Err::Unsupported,
+                                             "config 里 extra_body 必须是 JSON 对象");
+        }
 
         merged = body;
         for (const auto& item : m_cfg.extra_body.items())
         {
             if (merged.contains(item.key()))
             {
-                return make_error<json>(Err::Unsupported,
-                                        "config 里 extra_body 的 " + item.key()
-                                            + " 与请求体自带字段重名,请改名或删掉");
+                return make_error<http::Request>(Err::Unsupported,
+                                                 "config 里 extra_body 的 " + item.key()
+                                                     + " 与请求体自带字段重名,请改名或删掉");
             }
             merged[item.key()] = item.value();
         }
@@ -109,8 +112,17 @@ Result<json> Wire::post_json(const std::string& suffix, const json& body) const
     // 请求体里任何一处编码不合法都不该让进程 abort(输入/文件内容都可能是 GBK)
     hreq.body = json_util::dump_safe(*payload);
     hreq.read_timeout_sec = m_info.read_timeout_sec;
+    return make_value(std::move(hreq));
+}
+
+Result<json> Wire::post_json(const std::string& suffix, const json& body) const
+{
+    auto built = build_request(suffix, body);
+    if (!built)
+        return make_error<json>(built.err, built.detail);
 
     // 2. 发请求
+    const http::Request& hreq = built.value;
     const http::Response hres = http::post(hreq);
 
     if (!hres.ok)
@@ -153,6 +165,49 @@ Result<json> Wire::post_json(const std::string& suffix, const json& body) const
     }
 
     return make_value(std::move(resp));
+}
+
+Result<bool> Wire::post_stream(const std::string& suffix,
+                               const json& body,
+                               const std::function<void(std::string_view)>& on_chunk) const
+{
+    auto built = build_request(suffix, body);
+    if (!built)
+        return make_error<bool>(built.err, built.detail);
+
+    http::Request hreq = std::move(built.value);
+    hreq.on_chunk = on_chunk;
+    // 流式响应本来就是长文本,不设体积上限。内存不会跟着涨:
+    // 传输层在流式模式下只留前 4KB 用于错误诊断
+    hreq.max_bytes = 0;
+
+    const http::Response hres = http::post(hreq);
+
+    if (!hres.ok)
+    {
+        std::cerr << "[流式请求失败] " << hres.error << " (curl=" << hres.curl_code
+                  << ") 耗时=" << hres.cost_ms << "ms"
+                  << " 首字节=" << hres.first_byte_ms << "ms"
+                  << " 已收=" << hres.body.size() << "B"
+                  << " 读超时=" << m_info.read_timeout_sec * 1000 << "ms"
+                  << " 请求体=" << hreq.body.size() << "B"
+                  << " 模型=" << m_cfg.model << "\n";
+        return make_error<bool>(Err::Transport, hres.error);
+    }
+
+    // 错误响应不是 SSE,是普通 JSON 或 HTML 错误页。传输层留的前 4KB 就是它,
+    // 直接按普通请求那套报错,不能喂给流解析器
+    if (hres.status != 200)
+    {
+        std::cerr << "[HTTP " << hres.status << "] 耗时=" << hres.cost_ms
+                  << "ms 首字节=" << hres.first_byte_ms << "ms 已收=" << hres.body.size()
+                  << "B 请求体=" << hreq.body.size() << "B 模型=" << m_cfg.model << " " << hres.body
+                  << "\n";
+        return make_error<bool>(classify(hres.status),
+                                text::clip_mark(hres.body, 2000, "...(已截断)"));
+    }
+
+    return make_value(true);
 }
 
 Result<std::string> Wire::get_bytes(const std::string& url) const

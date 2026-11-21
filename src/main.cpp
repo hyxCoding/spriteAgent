@@ -34,6 +34,29 @@ int main()
             }
         });
 
+    // 思考过程:边生成边显示。SSE 分块会把多字节字符切开,攒够一个完整字符才输出,
+    // 半截留在 pending 里等下一段 —— 直接打出去控制台上就是乱码
+    std::string pending;
+    bool reasoning_open = false;  // 是否正处在 [思考] 那一段里,用来只打一次前缀
+    agent.set_reasoning(
+        [&pending, &reasoning_open](const std::string& delta)
+        {
+            pending += delta;
+
+            std::string ready = pending;
+            encoding::trim_utf8_tail(ready);  // 砍掉尾部不完整的字符
+            if (ready.empty())
+                return;
+
+            if (!reasoning_open)
+            {
+                std::cout << "[思考]" << std::flush;
+                reasoning_open = true;
+            }
+            std::cout << ready << std::flush;  // 不 flush 的话重定向时完全不实时
+            pending.erase(0, ready.size());    // 剩下的半截留到下一段
+        });
+
     // 三个外部模型默认跟随当前对话客户端;识图 / 生图常要换模型,单独 set 一个。
     // 客户端不足 5 条时跳过,避免越界
     if (agent.client_count() > 4)
@@ -83,7 +106,25 @@ int main()
             }
 
             std::cout << current_name() << ":\n";
+
+            // 每轮重置
+            pending.clear();
+            reasoning_open = false;
+
             auto reply = agent.run(input);
+
+            if (reasoning_open)
+            {
+                // 思考过程结束,补换行;残留的半截也吐出去
+                if (!pending.empty())
+                {
+                    std::cout << pending;
+                    pending.clear();
+                }
+                std::cout << "\n";
+                reasoning_open = false;
+            }
+
             if (!reply.empty())
             {
                 std::cout << "[结论]" << reply << "\n";

@@ -396,6 +396,8 @@ std::string Agent::run(const std::string& user_input)
         req.messages = &m_msgs;
         if (!m_tool_infos.empty())
             req.tools = &m_tool_infos;
+        // 流不流式由配置决定。回调为空只是不显示思考过程,正文照样返回
+        req.on_reasoning = m_reasoning;
 
         // 2) 发请求，拿回归一化后的 assistant 消息
         auto reply = m_clients[m_current_client].chat(req);
@@ -404,6 +406,7 @@ std::string Agent::run(const std::string& user_input)
             if (m_debuger)
                 m_debuger(json{{"error", reply.detail}, {"stage", "chat"}});
 
+            // 流式时屏幕上有半截正文,直接丢弃:这条消息从没进过上下文
             return "代理请求失败: " + reply.detail;
         }
 

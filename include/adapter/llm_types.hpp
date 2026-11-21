@@ -1,5 +1,6 @@
 #pragma once
 
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -36,6 +37,10 @@ struct ChatRequest
     const std::vector<msg::Message>* messages = nullptr;
     // 工具声明是 common 里的 ToolSpec,适配层只负责包成各协议形状
     const std::vector<ToolSpec>* tools = nullptr;
+
+    // 非空 = 请求流式:思考过程(reasoning_content)边生成边回调。
+    // 正文不回调,仍然攒完随 ChatResponse 返回
+    std::function<void(const std::string&)> on_reasoning;
 };
 
 struct ChatResponse

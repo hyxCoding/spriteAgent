@@ -24,16 +24,21 @@
 namespace
 {
 
+// 流式时 body 只留头部:正常路径用不上,但状态码非 200 时错误体要能报出来
+constexpr std::size_t kStreamCaptureBytes = 4096;
+
 struct RecvCtx
 {
     std::chrono::steady_clock::time_point t0;
     long long* first_byte_ms;
     std::string* body;
-    std::size_t max_bytes;  // 0 表示不限
+    std::size_t max_bytes;                           // 0 表示不限
+    std::size_t capture_bytes;                       // body 最多攒多少,0 表示不限(非流式)
+    std::function<void(std::string_view)> on_chunk;  // 非空 = 流式
     bool too_large;
 };
 
-// 每收到一段就记首字节时刻并追加到 body。
+// 每收到一段就记首字节时刻,流式时立刻转交调用方。
 // 返回值必须是实际消费的字节数,小于 size*nmemb 会让 curl 判写失败并中止传输。
 size_t on_recv(char* ptr, size_t size, size_t nmemb, void* userdata)
 {
@@ -54,7 +59,17 @@ size_t on_recv(char* ptr, size_t size, size_t nmemb, void* userdata)
                                   std::chrono::steady_clock::now() - ctx->t0)
                                   .count();
     }
-    ctx->body->append(ptr, bytes);
+
+    // 先转交,不攒 body
+    if (ctx->on_chunk)
+        ctx->on_chunk(std::string_view(ptr, bytes));
+
+    if (ctx->capture_bytes == 0 || ctx->body->size() < ctx->capture_bytes)
+    {
+        const size_t room =
+            ctx->capture_bytes == 0 ? bytes : ctx->capture_bytes - ctx->body->size();
+        ctx->body->append(ptr, bytes < room ? bytes : room);
+    }
     return bytes;
 }
 
@@ -180,9 +195,16 @@ http::Response perform(const http::Request& req, bool use_post)
     }
 
     // 下载图片体积大,按 256KB 预留省掉多次扩容。POST 的 JSON 体一般远小于此,
-    // 多占这点内存无所谓,不值得为此再写一个分支
-    res.body.reserve(256 * 1024);
-    RecvCtx ctx{t0, &res.first_byte_ms, &res.body, req.max_bytes, false};
+    // 多占这点内存无所谓,不值得为此再写一个分支。流式下 body 只留头部,不必预留
+    if (!req.on_chunk)
+        res.body.reserve(256 * 1024);
+    RecvCtx ctx{t0,
+                &res.first_byte_ms,
+                &res.body,
+                req.max_bytes,
+                req.on_chunk ? kStreamCaptureBytes : 0,
+                req.on_chunk,
+                false};
 
     curl_easy_setopt(c, CURLOPT_URL, req.url.c_str());
 

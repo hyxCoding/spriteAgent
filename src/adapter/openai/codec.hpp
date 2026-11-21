@@ -1,7 +1,10 @@
 #pragma once
 
+#include <functional>
 #include <json.hpp>
 #include <optional>
+#include <string>
+#include <string_view>
 #include <vector>
 
 #include "adapter/llm_types.hpp"
@@ -38,5 +41,35 @@ Result<ChatResponse> decode_chat_response(const nlohmann::json& resp);
 
 // usage 字段 -> 统一 Usage。没有就返回 valid=false
 Usage decode_usage(const nlohmann::json& resp);
+
+// ---------- 流式 ----------
+
+// 流式响应的增量解析器。
+// feed() 喂原始字节,内部按行缓冲 —— TCP 分块会把一行 data 甚至一个汉字切成两半。
+// finish() 交出拼装完整的 assistant 消息。
+// 任一行解析失败就整轮作废:残缺的消息会进上下文,污染后面每一轮。
+class StreamDecoder
+{
+   public:
+    // on_reasoning 非空时,每解析出一段思考过程就回调一次
+    explicit StreamDecoder(std::function<void(const std::string&)> on_reasoning = nullptr);
+
+    void feed(std::string_view raw);
+
+    Result<ChatResponse> finish();
+
+   private:
+    void handle_line(const std::string& line);
+    void handle_frame(const std::string& data);
+    void merge_tool_calls(const nlohmann::json& arr);
+
+    std::function<void(const std::string&)> m_on_reasoning;
+    std::string m_pending;  // 还没凑满一行的尾巴
+    std::string m_text;
+    std::vector<msg::ToolCall> m_calls;  // 按 index 归并
+    Usage m_usage;
+    std::string m_finish_reason;
+    std::string m_error;  // 一旦置位,后面的帧全忽略
+};
 
 }  // namespace adapter::openai

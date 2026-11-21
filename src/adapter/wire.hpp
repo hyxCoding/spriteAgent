@@ -1,11 +1,14 @@
 #pragma once
 
+#include <functional>
 #include <json_fwd.hpp>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
 #include "adapter/llm_types.hpp"
+#include "common/http_client.hpp"
 #include "common/result.hpp"
 #include "config.hpp"
 
@@ -44,6 +47,12 @@ class Wire
     // 失败时 detail 里带原始响应体(截断过)，调用方可以直接展示给模型看
     Result<nlohmann::json> post_json(const std::string& suffix, const nlohmann::json& body) const;
 
+    // 流式 POST：每收到一段字节就回调，不在传输层攒完整响应。
+    // 状态码非 200 时错误体不是 SSE，按普通请求报错，不喂给流解析器
+    Result<bool> post_stream(const std::string& suffix,
+                             const nlohmann::json& body,
+                             const std::function<void(std::string_view)>& on_chunk) const;
+
     // 下载远程资源，二进制原样返回。生图接口返回 URL 时用它把图取回来。
     // 不带鉴权头(地址通常在第三方 CDN 上)；以 / 开头的相对路径接到 base_url 后面
     Result<std::string> get_bytes(const std::string& url) const;
@@ -58,6 +67,10 @@ class Wire
     }
 
    private:
+    // 合并 extra_body、拼 URL、加鉴权、序列化。两个入口共用，免得漏字段
+    Result<http::Request> build_request(const std::string& suffix,
+                                        const nlohmann::json& body) const;
+
     LLMConfig m_cfg;
     WireInfo m_info;
 };
