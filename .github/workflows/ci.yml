@@ -37,7 +37,7 @@ env:
   # clang-format / clang-tidy 统一版本。runner 镜像自带的 LLVM 落后于 MSVC 的 STL，
   # 旧 clang-tidy 解析新版标准库头会直接失败；clang-format 则是跨版本会改排版。
   # 两个都从 PyPI 装（该包按 LLVM 版本发 wheel），本地用同一版本才能和 CI 对齐。
-  CLANG_TOOLS_VERSION: 23.1.1
+  CLANG_TOOLS_VERSION: 23.1.4
 
 jobs:
   # ========== 1. 代码质量 ==========
