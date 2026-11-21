@@ -65,7 +65,6 @@ class Image
     bool crop(int x, int y, int w, int h);     // 裁剪
     bool scale(float scale_x, float scale_y);  // 按比例缩放
     bool trim();                               // 按 alpha 裁掉四周空白,要求 4 通道
-    bool convertToRGBA();                      // 3 通道 -> 4 通道(alpha 全 255)
 
     std::vector<Image> crop_by_rects(const std::vector<Rect>& rects);
 

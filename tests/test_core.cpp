@@ -238,15 +238,15 @@ TEST(MessageTest, SaveLoadRoundTrip)
     const std::string p = dir.file("context.json");
 
     std::vector<msg::Message> in;
-    in.push_back(msg::make_text_message(Role::User, "把 hero.png 转成 RGBA"));
+    in.push_back(msg::make_text_message(Role::User, "把 hero.png 裁掉透明边"));
 
     msg::Message a{};
     a.role = Role::Assistant;
-    a.text = "先补 alpha。";
-    a.tool_calls.push_back(msg::ToolCall{"call_1", "image_convert_rgba", R"({"path":"hero.png"})"});
+    a.text = "先裁边。";
+    a.tool_calls.push_back(msg::ToolCall{"call_1", "image_trim", R"({"path":"hero.png"})"});
     in.push_back(a);
 
-    msg::Message t = msg::make_text_message(Role::Tool, "已补 alpha");
+    msg::Message t = msg::make_text_message(Role::Tool, "已裁边");
     t.tool_call_id = "call_1";
     in.push_back(t);
 
@@ -259,19 +259,19 @@ TEST(MessageTest, SaveLoadRoundTrip)
     ASSERT_EQ(out->size(), in.size());
 
     EXPECT_EQ((*out)[0].role, Role::User);
-    EXPECT_EQ((*out)[0].text, "把 hero.png 转成 RGBA");
+    EXPECT_EQ((*out)[0].text, "把 hero.png 裁掉透明边");
     EXPECT_TRUE((*out)[0].tool_calls.empty());
     EXPECT_TRUE((*out)[0].tool_call_id.empty());
 
     EXPECT_EQ((*out)[1].role, Role::Assistant);
-    EXPECT_EQ((*out)[1].text, "先补 alpha。");
+    EXPECT_EQ((*out)[1].text, "先裁边。");
     ASSERT_EQ((*out)[1].tool_calls.size(), 1u);
     EXPECT_EQ((*out)[1].tool_calls[0].id, "call_1");
-    EXPECT_EQ((*out)[1].tool_calls[0].name, "image_convert_rgba");
+    EXPECT_EQ((*out)[1].tool_calls[0].name, "image_trim");
     EXPECT_EQ((*out)[1].tool_calls[0].arguments, R"({"path":"hero.png"})");
 
     EXPECT_EQ((*out)[2].role, Role::Tool);
-    EXPECT_EQ((*out)[2].text, "已补 alpha");
+    EXPECT_EQ((*out)[2].text, "已裁边");
     EXPECT_EQ((*out)[2].tool_call_id, "call_1");
 
     EXPECT_EQ((*out)[3].role, Role::Assistant);
@@ -881,7 +881,7 @@ TEST(ImageTest, PixelOperationsLifecycle)
         EXPECT_FALSE(c.trim());
     }
 
-    // ---- 7) 3 通道图不能 trim,但能补 alpha ----
+    // ---- 7) 3 通道图不能 trim ----
     const std::string rgb_path = dir.file("rgb.png");
     ASSERT_TRUE(make_solid(rgb_path, 4, 4, 3, 10, 20, 30, 255));
     {
@@ -889,13 +889,6 @@ TEST(ImageTest, PixelOperationsLifecycle)
         ASSERT_FALSE(c.empty());
         EXPECT_EQ(c.channels(), 3);
         EXPECT_FALSE(c.trim());
-
-        ASSERT_TRUE(c.convertToRGBA());
-        EXPECT_EQ(c.channels(), 4);
-        // 全不透明:没有空白可裁,返回 true 且尺寸不变
-        EXPECT_TRUE(c.trim());
-        EXPECT_EQ(c.width(), 4);
-        EXPECT_EQ(c.height(), 4);
     }
 
     // ---- 8) resize / scale ----
@@ -953,7 +946,6 @@ TEST(ImageTest, PixelOperationsLifecycle)
         EXPECT_TRUE(none.empty());
         EXPECT_FALSE(none.save(dir.file("x.png")));
         EXPECT_FALSE(none.trim());
-        EXPECT_FALSE(none.convertToRGBA());
         EXPECT_FALSE(none.resize(2, 2));
         EXPECT_FALSE(none.crop(0, 0, 1, 1));
     }
@@ -991,7 +983,7 @@ TEST(SpriteStitchTest, UniformScaleAndPivotAlignment)
     //   A -> 2x4 ;B -> 6x2
     // 如果按每帧各自缩到框里,A 会变成 3x6 —— 那就是要防的"动画抖动"
     const std::string out_mid = dir.file("sheet_mid.png");
-    ASSERT_TRUE(sprite::stitch(frames, out_mid, 1, 2, 6, 6, 4, 1.0f, 0.5f, 0.5f, true));
+    ASSERT_TRUE(sprite::stitch(frames, out_mid, 1, 2, 6, 6, 1.0f, 0.5f, 0.5f, true));
     {
         Pixels p;
         ASSERT_TRUE(load_pixels(out_mid, p));
@@ -1013,7 +1005,7 @@ TEST(SpriteStitchTest, UniformScaleAndPivotAlignment)
 
     // pivot = (0.5, 1.0) 脚底中心:A 落在 y=2..5,B 落在 y=4..5
     const std::string out_bottom = dir.file("sheet_bottom.png");
-    ASSERT_TRUE(sprite::stitch(frames, out_bottom, 1, 2, 6, 6, 4, 1.0f, 0.5f, 1.0f, true));
+    ASSERT_TRUE(sprite::stitch(frames, out_bottom, 1, 2, 6, 6, 1.0f, 0.5f, 1.0f, true));
     {
         Pixels p;
         ASSERT_TRUE(load_pixels(out_bottom, p));
@@ -1026,7 +1018,7 @@ TEST(SpriteStitchTest, UniformScaleAndPivotAlignment)
 
     // pivot = (0,0) 左上对齐
     const std::string out_tl = dir.file("sheet_tl.png");
-    ASSERT_TRUE(sprite::stitch(frames, out_tl, 1, 2, 6, 6, 4, 1.0f, 0.0f, 0.0f, true));
+    ASSERT_TRUE(sprite::stitch(frames, out_tl, 1, 2, 6, 6, 1.0f, 0.0f, 0.0f, true));
     {
         Pixels p;
         ASSERT_TRUE(load_pixels(out_tl, p));
@@ -1035,41 +1027,26 @@ TEST(SpriteStitchTest, UniformScaleAndPivotAlignment)
     }
 
     // ---- 参数校验:fill / pivot 必须落在 0 到 1 ----
-    EXPECT_FALSE(
-        sprite::stitch(frames, dir.file("bad1.png"), 1, 2, 6, 6, 4, -0.1f, 0.5f, 0.5f, true));
-    EXPECT_FALSE(
-        sprite::stitch(frames, dir.file("bad2.png"), 1, 2, 6, 6, 4, 1.1f, 0.5f, 0.5f, true));
-    EXPECT_FALSE(
-        sprite::stitch(frames, dir.file("bad3.png"), 1, 2, 6, 6, 4, 1.0f, -0.1f, 0.5f, true));
-    EXPECT_FALSE(
-        sprite::stitch(frames, dir.file("bad4.png"), 1, 2, 6, 6, 4, 1.0f, 0.5f, 1.1f, true));
+    EXPECT_FALSE(sprite::stitch(frames, dir.file("bad1.png"), 1, 2, 6, 6, -0.1f, 0.5f, 0.5f, true));
+    EXPECT_FALSE(sprite::stitch(frames, dir.file("bad2.png"), 1, 2, 6, 6, 1.1f, 0.5f, 0.5f, true));
+    EXPECT_FALSE(sprite::stitch(frames, dir.file("bad3.png"), 1, 2, 6, 6, 1.0f, -0.1f, 0.5f, true));
+    EXPECT_FALSE(sprite::stitch(frames, dir.file("bad4.png"), 1, 2, 6, 6, 1.0f, 0.5f, 1.1f, true));
 
-    // ---- 只接受 4 通道:3 通道帧 / channels=3 都拒绝 ----
+    // ---- 3 通道帧被拒:图集只接受 4 通道 ----
     const std::string rgb3 = dir.file("rgb3.png");
     ASSERT_TRUE(make_solid(rgb3, 4, 4, 3, 10, 20, 30, 255));
     Image rgb(rgb3);
     ASSERT_FALSE(rgb.empty());
     EXPECT_FALSE(sprite::stitch(
-        std::vector<Image>{rgb}, dir.file("rgb3_out.png"), 1, 1, 6, 6, 4, 1.0f, 0.5f, 0.5f, true))
+        std::vector<Image>{rgb}, dir.file("rgb3_out.png"), 1, 1, 4, 4, 1.0f, 0.5f, 0.5f, true))
         << "3 通道帧应该被拒绝";
-    EXPECT_FALSE(sprite::stitch(frames, dir.file("ch3.png"), 1, 2, 6, 6, 3, 1.0f, 0.5f, 0.5f, true))
-        << "channels 只接受 4";
 
     // ---- 空帧集 / 合并尺寸超单图上限 ----
     EXPECT_FALSE(sprite::stitch(
-        std::vector<Image>{}, dir.file("never.png"), 1, 1, 6, 6, 4, 1.0f, 0.5f, 0.5f, true))
+        std::vector<Image>{}, dir.file("never.png"), 1, 1, 6, 6, 1.0f, 0.5f, 0.5f, true))
         << "没有帧时不该写出文件";
-    EXPECT_FALSE(sprite::stitch(frames,
-                                dir.file("too_wide.png"),
-                                1,
-                                2,
-                                5000,
-                                10,
-                                4,
-                                1.0f,
-                                0.5f,
-                                0.5f,
-                                true))  // 5000*2 = 10000 > 8192
+    EXPECT_FALSE(sprite::stitch(
+        frames, dir.file("too_wide.png"), 1, 2, 5000, 10, 1.0f, 0.5f, 0.5f, true))  // 5000*2 > 8192
         << "合并宽度超上限应该失败";
 }
 
@@ -1189,11 +1166,12 @@ TEST(ImageToolArgsTest, Validation)
                       json::array({json{{"path", img}, {"x", 0}, {"y", 0}, {"w", 99}, {"h", 4}}})}}
                     .dump()),
             "矩形超出图片范围"));
-        // channels 只能是 3 / 4
-        EXPECT_TRUE(has_text(
-            ImageTool::image_stitch(
-                json{{"out_path", out}, {"frames", json::array({img})}, {"channels", 5}}.dump()),
-            "channels 只能是 3 或 4"));
+        // 3 通道帧被拒
+        const std::string rgb3 = dir.file("rgb3.png");
+        ASSERT_TRUE(make_solid(rgb3, 8, 8, 3, 10, 20, 30, 255));
+        EXPECT_TRUE(has_text(ImageTool::image_stitch(
+                                 json{{"out_path", out}, {"frames", json::array({rgb3})}}.dump()),
+                             "没有 alpha"));
         // 网格放不下
         EXPECT_TRUE(has_text(
             ImageTool::image_stitch(json{

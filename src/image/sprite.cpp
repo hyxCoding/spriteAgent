@@ -88,8 +88,11 @@ bool alpha_connected_bounds(const Image& src, std::vector<Rect>& out, int rows, 
     int f_w = src.width() / cols;
     int f_h = src.height() / rows;
 
-    if(f_w * f_h == 0) { return false; }
- 
+    if (f_w * f_h == 0)
+    {
+        return false;
+    }
+
     std::sort(out.begin(), out.end(), [f_w, f_h](const Rect& a, const Rect& b) { // 保持顺序
             const int ra = a.y / f_h;
             const int rb = b.y / f_h;
@@ -121,7 +124,11 @@ bool register_bounds(const std::string& path,
 
     Image src;
     bool trim = false;
-    if (!src.load(path) || !src.hasAlpha())
+    if (!src.load(path))
+        return false;
+
+    // 只接受 4 通道
+    if (!src.hasAlpha())
         return false;
 
     // ---- 1) 包围盒 ----
@@ -168,7 +175,7 @@ bool register_bounds(const std::string& path,
         cell_h = std::max(cell_h, r.h);
     }
 
-    return stitch(cropped, path, rows, cols, cell_w, cell_h, 4, fill_ratio, pivot_x, pivot_y, trim);
+    return stitch(cropped, path, rows, cols, cell_w, cell_h, fill_ratio, pivot_x, pivot_y, trim);
 }
 
 bool stitch(const std::vector<Image>& frames,
@@ -177,14 +184,12 @@ bool stitch(const std::vector<Image>& frames,
             int cols,
             int frame_width,
             int frame_height,
-            int channels,
             float fill_ratio,
             float pivot_x,
             float pivot_y,
             bool auto_trim)
 {
-    if (frames.empty() || rows <= 0 || cols <= 0 || frame_width <= 0 || frame_height <= 0
-        || channels != 4)
+    if (frames.empty() || rows <= 0 || cols <= 0 || frame_width <= 0 || frame_height <= 0)
     {
         return false;
     }
@@ -212,7 +217,8 @@ bool stitch(const std::vector<Image>& frames,
         return false;  // 拼出来超出单图上限,提前拦住,别先分配再失败
     }
 
-    const std::size_t ch = static_cast<std::size_t>(channels);
+    // 图集固定 4 通道,通道数不用再算
+    constexpr std::size_t ch = 4;
     const std::size_t grid = static_cast<std::size_t>(rows) * static_cast<std::size_t>(cols);
     const std::size_t count = std::min(frames.size(), grid);
 
@@ -228,8 +234,8 @@ bool stitch(const std::vector<Image>& frames,
         if (frame.empty())
             continue;
 
-        // 图集只接受 4 通道:3 通道补 alpha 是调用方的事,这里不替它补
-        if (frame.channels() != 4)
+        // 图集固定 4 通道,不做转换
+        if (!frame.hasAlpha())
             return false;
 
         if (auto_trim)
@@ -305,8 +311,11 @@ bool stitch(const std::vector<Image>& frames,
         }
     }
 
-    return Image::save(
-        static_cast<int>(merged_w), static_cast<int>(merged_h), channels, merged.data(), path);
+    return Image::save(static_cast<int>(merged_w),
+                       static_cast<int>(merged_h),
+                       static_cast<int>(ch),
+                       merged.data(),
+                       path);
 }
 
 }  // namespace sprite

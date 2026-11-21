@@ -32,12 +32,6 @@ ToolResult generate_image(const std::string& argument, const ToolContext& ctx);
 // {"path"} -> 尺寸 / 通道 / 格式 / 文件大小。只读
 ToolResult image_info(const std::string& argument);
 
-// {"path","out_path"?} -> 按 out_path 的扩展名重新编码(png/jpg/bmp/tga)
-ToolResult image_convert(const std::string& argument);
-
-// {"path","out_path"?} -> 3 通道补成 4 通道(alpha 全不透明)
-ToolResult image_convert_rgba(const std::string& argument);
-
 // {"path","x","y","w","h","out_path"?} -> 按像素矩形裁剪,原点左上角
 ToolResult image_crop(const std::string& argument);
 
@@ -48,8 +42,8 @@ ToolResult image_resize(const std::string& argument);
 ToolResult image_trim(const std::string& argument);
 
 // {"frames":[...],"out_path"} + 可选 rows/cols/frame_width/frame_height/
-// channels/fill_ratio/pivot_x/pivot_y/auto_trim -> 按网格拼成一张图集。
-// frames 每项是图片路径,或 {path,x,y,w,h} 表示先从该图裁出这块矩形。
+// fill_ratio/pivot_x/pivot_y/auto_trim -> 按网格拼成一张图集。
+// frames 每项是图片路径,或 {path,x,y,w,h} 表示先从该图裁出这块矩形;必须都是 4 通道。
 ToolResult image_stitch(const std::string& argument);
 
 // {"path","rows","cols","frames","out_path"?} + 可选 fill_ratio/pivot_x/pivot_y

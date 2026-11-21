@@ -553,7 +553,7 @@ ToolResult ImageTool::image_info(const std::string& argument)
     out += "路径: " + path + "\n";
     out += "尺寸: " + size_of(img) + "\n";
     out += "通道: " + std::to_string(img.channels());
-    out += img.hasAlpha() ? "(含 alpha,可直接 trim)\n" : "(无 alpha,trim 之前需要先转 RGBA)\n";
+    out += img.hasAlpha() ? "(含 alpha)\n" : "(无 alpha)\n";
     out += "格式: " + format_note(path) + "\n";
 
     const auto bytes = file_io::size(path);
@@ -563,64 +563,6 @@ ToolResult ImageTool::image_info(const std::string& argument)
     if (!out.empty() && out.back() == '\n')
         out.pop_back();
     return tool_ok(std::move(out));
-}
-
-ToolResult ImageTool::image_convert(const std::string& argument)
-{
-    json j;
-    ToolResult e;
-    if (!parse_object(argument, j, e))
-        return e;
-
-    Target t;
-    if (!parse_target(j, t, e))
-        return e;
-
-    Image img;
-    if (!load_image(t.in, img, e))
-        return e;
-
-    if (!commit(img, t.out, e))
-        return e;
-
-    return tool_ok("已重新编码 " + t.in + " -> " + t.out + " (" + size_of(img) + ", "
-                   + std::to_string(img.channels()) + " 通道)" + lossy_note(t.out));
-}
-
-ToolResult ImageTool::image_convert_rgba(const std::string& argument)
-{
-    json j;
-    ToolResult e;
-    if (!parse_object(argument, j, e))
-        return e;
-
-    Target t;
-    if (!parse_target(j, t, e))
-        return e;
-
-    Image img;
-    if (!load_image(t.in, img, e))
-        return e;
-
-    if (img.hasAlpha())
-    {
-        if (t.out == t.in)
-            return tool_ok(t.in + " 已经是 4 通道(含 alpha),未改动");
-        if (!commit(img, t.out, e))
-            return e;
-        return tool_ok("已另存 " + t.in + " -> " + t.out + " (" + size_of(img)
-                       + ", 4 通道,内容未变)");
-    }
-
-    if (!img.convertToRGBA())
-    {
-        return tool_fail("补 alpha 失败(只支持 3 通道图,灰度/调色板图请先转成 RGB)");
-    }
-    if (!commit(img, t.out, e))
-        return e;
-
-    return tool_ok("已补 alpha " + t.in + " -> " + t.out + " (" + size_of(img)
-                   + ", 3 通道 -> 4 通道,alpha 全不透明)" + lossy_note(t.out));
 }
 
 ToolResult ImageTool::image_crop(const std::string& argument)
@@ -754,15 +696,9 @@ ToolResult ImageTool::image_trim(const std::string& argument)
     if (!load_image(t.in, img, e))
         return e;
 
-    bool added_alpha = false;
+    // trim 靠 alpha 找内容边界,没有 alpha 就没有可裁的东西
     if (!img.hasAlpha())
-    {
-        if (!img.convertToRGBA())
-        {
-            return tool_fail("裁边需要 alpha 通道,而这张图既不是 3 通道也不是 4 通道,无法自动补");
-        }
-        added_alpha = true;
-    }
+        return tool_fail("裁边靠 alpha 找内容边界,这张图没有 alpha 通道");
 
     const std::string before = size_of(img);
     Image out = img;
@@ -778,8 +714,6 @@ ToolResult ImageTool::image_trim(const std::string& argument)
     if (before == size_of(out))
         msg += "(没有可裁的空白,尺寸未变)";
     msg += ",保存到 " + t.out;
-    if (added_alpha)
-        msg += "\n提示:原图没有 alpha,已自动补成 4 通道(alpha 全不透明)";
     return tool_ok(msg + lossy_note(t.out));
 }
 
@@ -813,6 +747,13 @@ ToolResult ImageTool::image_stitch(const std::string& argument)
         if (!img.load(s.path))
             return tool_fail(at + " 无法读取: " + s.path);
 
+        // 图集固定 4 通道,不做转换
+        if (!img.hasAlpha())
+        {
+            return tool_fail(at + " 是 " + std::to_string(img.channels())
+                             + " 通道,没有 alpha;图集只接受 4 通道图");
+        }
+
         if (s.has_rect)
         {
             if (s.x > img.width() || s.y > img.height() || s.w > img.width() - s.x
@@ -829,28 +770,6 @@ ToolResult ImageTool::image_stitch(const std::string& argument)
     }
 
     const int n = static_cast<int>(frames.size());
-
-    // ---- 通道数:图集只接受 4 通道 ----
-    const int channels = 4;
-    if (j.contains("channels"))
-    {
-        int asked = 0;
-        if (!json_util::get_int(j, "channels", asked))
-            return tool_fail("参数 channels 必须是整数");
-        if (asked != 4)
-            return tool_fail("图集只接受 4 通道,channels 只能是 4;请去掉该参数或改成 4");
-    }
-
-    // sprite::stitch 遇到非 4 通道的帧直接失败,这里提前说清楚是哪一帧
-    for (std::size_t i = 0; i < frames.size(); ++i)
-    {
-        if (!frames[i].hasAlpha())
-        {
-            return tool_fail("frames[" + std::to_string(i)
-                             + "] 不是 4 通道(没有 alpha),图集只接受 4 通道;"
-                               "请先用 image_convert_rgba 补 alpha");
-        }
-    }
 
     // ---- 单帧格子尺寸:没指定就取所有帧里最大的 ----
     int frame_w = 0;
@@ -950,11 +869,11 @@ ToolResult ImageTool::image_stitch(const std::string& argument)
     // 先拼到临时文件再改名,拼失败时目标文件一个字节都没动
     const std::string tmp = tmp_path_of(out_path);
     if (!sprite::stitch(
-            frames, tmp, rows, cols, frame_w, frame_h, channels, fill, pivot_x, pivot_y, auto_trim))
+            frames, tmp, rows, cols, frame_w, frame_h, fill, pivot_x, pivot_y, auto_trim))
     {
         std::error_code ignored;
         fs::remove(encoding::to_path(tmp), ignored);
-        return tool_fail("拼接失败(合并尺寸超限、通道不匹配或写入临时文件失败)");
+        return tool_fail("拼接失败(合并尺寸超限或写入临时文件失败)");
     }
     if (!promote(tmp, out_path, e))
         return e;
@@ -962,8 +881,7 @@ ToolResult ImageTool::image_stitch(const std::string& argument)
     std::string msg = "已拼接 " + std::to_string(n) + " 帧 -> " + out_path;
     msg += "\n网格: " + std::to_string(rows) + " 行 x " + std::to_string(cols) + " 列,单帧 "
            + std::to_string(frame_w) + "x" + std::to_string(frame_h) + ",输出 "
-           + std::to_string(merged_w) + "x" + std::to_string(merged_h) + ", "
-           + std::to_string(channels) + " 通道";
+           + std::to_string(merged_w) + "x" + std::to_string(merged_h) + ", 4 通道";
     msg += "\n对齐: pivot " + num(pivot_x) + ", " + num(pivot_y) + ",fill_ratio " + num(fill)
            + (auto_trim ? ",自动裁边开" : ",自动裁边关");
 
@@ -1019,11 +937,11 @@ ToolResult ImageTool::image_register_bounds(const std::string& argument)
     if (!load_image(t.in, img, e))
         return e;
 
-    // 分割靠 alpha,没有 alpha 的图会一个包围盒都分不出来
+    // 分割靠 alpha,没有 alpha 的图一块都分不出来
     if (!img.hasAlpha())
     {
-        return tool_fail(
-            "帧对齐靠 alpha 分割,这张图没有 alpha;请先用 image_convert_rgba 补成 4 通道");
+        return tool_fail("帧对齐靠 alpha 分割,这张图是 " + std::to_string(img.channels())
+                         + " 通道,没有 alpha;需要 4 通道图");
     }
 
     // register_bounds 读哪个路径就写回哪个路径,所以先把要读的内容复制到临时文件,

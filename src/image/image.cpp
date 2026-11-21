@@ -361,36 +361,6 @@ bool Image::scale(float scale_x, float scale_y)
     return resize(static_cast<int>(std::lround(sw)), static_cast<int>(std::lround(sh)));
 }
 
-bool Image::convertToRGBA()
-{
-    if (empty() || !m_data)
-        return false;
-    if (m_channels == 4)
-        return true;
-    if (m_channels != 3)
-        return false;
-
-    const std::size_t pixels =
-        static_cast<std::size_t>(m_width) * static_cast<std::size_t>(m_height);
-    StbiImagePtr rgba(static_cast<unsigned char*>(malloc(pixels * 4)));
-    if (!rgba)
-        return false;
-
-    const unsigned char* src = m_data.get();
-    unsigned char* dst = rgba.get();
-    for (std::size_t i = 0; i < pixels; ++i)
-    {
-        dst[i * 4 + 0] = src[i * 3 + 0];
-        dst[i * 4 + 1] = src[i * 3 + 1];
-        dst[i * 4 + 2] = src[i * 3 + 2];
-        dst[i * 4 + 3] = 255;
-    }
-
-    m_data = std::move(rgba);
-    m_channels = 4;
-    return true;
-}
-
 bool Image::trim()
 {
     if (empty() || !m_data)

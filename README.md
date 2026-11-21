@@ -113,7 +113,7 @@ ctest --preset debug
 | 计算 | `calculator_add` |
 | 文件 | `read_file`、`write_file`、`edit_file` |
 | Shell | `run_shell` |
-| 图像 | `image_info`、`image_convert`、`image_convert_rgba`、`image_crop`、`image_resize`、`image_trim`、`image_stitch` |
+| 图像 | `image_info`、`image_crop`、`image_resize`、`image_trim`、`image_stitch`、`image_register_bounds` |
 | 多模态 | `recognize_image`、`generate_image` |
 | 代理 | `spawn_subagent`(仅主代理) |
 
