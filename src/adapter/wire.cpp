@@ -74,8 +74,7 @@ Wire::Wire(LLMConfig cfg, WireInfo info) : m_cfg(std::move(cfg)), m_info(std::mo
 Result<http::Request>
 Wire::build_request(const std::string& suffix, const json& body, long read_timeout_sec) const
 {
-    // 0. 并入配置里的可选字段。重名直接报错,不静默覆盖 —— 否则配置写了 model 却没
-    // 生效这类问题极难查。空容器是常态,这时不拷贝 body:上下文长的时候深拷贝不便宜
+    // 0. 并入配置里的可选字段。重名直接报错 —— 静默覆盖会让"配了却没生效"极难查
     json merged;
     const json* payload = &body;
     if (!m_cfg.extra_body.is_null() && !m_cfg.extra_body.empty())
@@ -196,8 +195,7 @@ Result<bool> Wire::post_stream(const std::string& suffix,
         return make_error<bool>(Err::Transport, hres.error);
     }
 
-    // 错误响应不是 SSE,是普通 JSON 或 HTML 错误页。传输层留的前 4KB 就是它,
-    // 直接按普通请求那套报错,不能喂给流解析器
+    // 错误响应不是 SSE,是普通 JSON 或 HTML 错误页。传输层留的前 4KB 就是它,按普通请求报错
     if (hres.status != 200)
     {
         std::cerr << "[HTTP " << hres.status << "] 耗时=" << hres.cost_ms

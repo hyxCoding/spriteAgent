@@ -2,6 +2,7 @@
 
 #include <curl/curl.h>
 
+#include <algorithm>
 #include <cctype>
 #include <chrono>
 #include <memory>
@@ -39,14 +40,13 @@ struct RecvCtx
 };
 
 // 每收到一段就记首字节时刻,流式时立刻转交调用方。
-// 返回值必须是实际消费的字节数,小于 size*nmemb 会让 curl 判写失败并中止传输。
+// 返回值必须是实际消费的字节数,小于 size*nmemb 会让 curl 判写失败
 size_t on_recv(char* ptr, size_t size, size_t nmemb, void* userdata)
 {
     auto* ctx = static_cast<RecvCtx*>(userdata);
     const size_t bytes = size * nmemb;
 
-    // 超上限返回 0:curl 会当成写失败中止传输,后面的字节一个都不收。
-    // 这里不抛也不 return 部分长度,避免"收了一半还以为成功"
+    // 超上限返回 0:curl 会当成写失败中止传输。不 return 部分长度,避免"收了一半还以为成功"
     if (ctx->max_bytes != 0 && ctx->body->size() + bytes > ctx->max_bytes)
     {
         ctx->too_large = true;
@@ -64,12 +64,11 @@ size_t on_recv(char* ptr, size_t size, size_t nmemb, void* userdata)
     if (ctx->on_chunk)
         ctx->on_chunk(std::string_view(ptr, bytes));
 
-    if (ctx->capture_bytes == 0 || ctx->body->size() < ctx->capture_bytes)
-    {
-        const size_t room =
-            ctx->capture_bytes == 0 ? bytes : ctx->capture_bytes - ctx->body->size();
-        ctx->body->append(ptr, bytes < room ? bytes : room);
-    }
+    // 非流式全收;流式只留前 capture_bytes 用于报错
+    if (ctx->capture_bytes == 0)
+        ctx->body->append(ptr, bytes);
+    else if (ctx->body->size() < ctx->capture_bytes)
+        ctx->body->append(ptr, (std::min)(bytes, ctx->capture_bytes - ctx->body->size()));
     return bytes;
 }
 
@@ -147,15 +146,13 @@ CURLcode load_windows_ca(CURL* /*curl*/, void* ssl_ctx, void* /*userptr*/)
 namespace
 {
 
-// post / get 的公共实现。两者只在"设什么方法"和几个 GET 专属选项上不同,
-// 传输、超时、证书、错误处理全部共用,不给 GET 再抄一份
+// post / get 的公共实现。两者只在请求方法和几个 GET 专属选项上不同
 http::Response perform(const http::Request& req, bool use_post)
 {
     http::Response res;
     const auto t0 = std::chrono::steady_clock::now();
 
-    // 取消默认值是为了逼调用方按流式 / 非流式分别给值,漏设就是随机超时,
-    // 这里直接挡住,免得排查时看不出是超时配置的问题
+    // 调用方漏设就是未初始化的随机超时,这里挡住
     if (req.read_timeout_sec <= 0)
     {
         res.error = "read_timeout_sec 必须由调用方设成正数";
@@ -202,8 +199,7 @@ http::Response perform(const http::Request& req, bool use_post)
         return res;
     }
 
-    // 下载图片体积大,按 256KB 预留省掉多次扩容。POST 的 JSON 体一般远小于此,
-    // 多占这点内存无所谓,不值得为此再写一个分支。流式下 body 只留头部,不必预留
+    // 下载图片体积大,按 256KB 预留省掉多次扩容;流式下 body 只留头部,不预留
     if (!req.on_chunk)
         res.body.reserve(256 * 1024);
     RecvCtx ctx{t0,

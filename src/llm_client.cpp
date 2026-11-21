@@ -7,8 +7,7 @@
 namespace
 {
 
-// 服务端没给 usage 时的兜底:按消息文本字节数粗估。
-// 中文一字 3 字节、英文一词约 4-5 字节,除 2 只用来判断该不该压缩,不参与计费
+// 服务端没给 usage 时的兜底:按消息文本字节数粗估,只用来判断该不该压缩
 std::size_t rough_tokens(const adapter::ChatRequest& req)
 {
     if (req.messages == nullptr)

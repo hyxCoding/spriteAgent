@@ -17,8 +17,7 @@ namespace
 {
 
 // ---------- 解析 content ----------
-// 标准写法是字符串,有的实现会写成 part 数组。数组里只认 text part,
-// 图片 / 音频 part 丢掉 —— 需要看图时是工具另发一次 vision 调用
+// content 一般是字符串,有的实现写成 part 数组;数组里只认 text,图片/音频丢掉
 bool parse_content(const json& j, std::string& out)
 {
     out.clear();
@@ -175,7 +174,7 @@ std::optional<Message> decode_message(const json& j)
         break;
     }
 
-    return tmp;  // 全部成功才提交，保证强异常安全
+    return tmp;  // 全部成功才返回
 }
 
 // ---------- Message -> json ----------
@@ -276,17 +275,13 @@ Usage decode_usage(const json& resp)
     if (usage == resp.end() || !usage->is_object())
         return u;
 
-    // 兼容个别实现把整数写成浮点(如 21.0)
+    // 兼容个别实现把整数写成浮点(如 21.0),统一按 double 取
     auto read = [&usage](const char* key) -> std::size_t
     {
-        auto it = usage->find(key);
-        if (it == usage->end())
+        const auto it = usage->find(key);
+        if (it == usage->end() || !it->is_number())
             return 0;
-        if (it->is_number_integer())
-            return static_cast<std::size_t>(it->get<long long>());
-        if (it->is_number_float())
-            return static_cast<std::size_t>(it->get<double>());
-        return 0;
+        return static_cast<std::size_t>(it->get<double>());
     };
 
     u.input = read("prompt_tokens");
@@ -380,8 +375,7 @@ void StreamDecoder::handle_frame(const std::string& data)
     const json j = json::parse(data, nullptr, false);
     if (j.is_discarded() || !j.is_object())
     {
-        // 坏帧说明流已经破了,继续拼只会得到一条看着完整、实际残缺的消息,
-        // 而这条消息会被写进上下文
+        // 坏帧就作废整轮:残缺消息会进上下文,污染后面每一轮
         m_error = "流式帧解析失败: " + text::clip_mark(data, 200, "...");
         return;
     }
@@ -431,8 +425,7 @@ void StreamDecoder::merge_tool_calls(const json& arr)
 {
     for (const auto& item : arr)
     {
-        // 单次调用 index 恒为 0;一次调多个时是 0/1/2 且各帧交错到达,
-        // 不分组的话多个工具的 arguments 会串成一个坏 JSON
+        // 并行调用时 index 是 0/1/2 且各帧交错,不按 index 归并会把 arguments 串成坏 JSON
         int index = 0;
         json_util::get_int_opt(item, "index", index);
         if (index < 0)
@@ -480,7 +473,7 @@ Result<ChatResponse> StreamDecoder::finish()
     calls.reserve(m_calls.size());
     for (auto& tc : m_calls)
     {
-        if (!tc.name.empty())
+        if (!tc.name.empty() && !tc.id.empty())
             calls.push_back(std::move(tc));
     }
 

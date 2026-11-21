@@ -17,8 +17,7 @@ using json = nlohmann::json;
 namespace
 {
 
-// 子代理最多套几层。0 是主代理,所以 1 表示"主代理能开子代理,子代理不能再开"。
-// 子代理的 Tools 表里本来就没有 spawn_subagent,这层判断只是防外部拼装
+// 子代理最多套几层。0 是主代理,1 表示主代理能开子代理、子代理不能再开
 constexpr int kMaxSubagentDepth = 1;
 
 }  // namespace
@@ -186,14 +185,13 @@ void Agent::compact_context(std::vector<msg::Message>& msgs)
 
 Agent::Agent(bool is_subagent)
 {
-    // 子代理和主代理只差三个值,以前写成了两个几乎一样的分支
+    // 子代理和主代理只差三个值
     m_isSubagent = is_subagent;
     m_max_turns = is_subagent ? 20 : 200;
     m_system_prompt =
         msg::get_system_prompt(is_subagent ? "subagent_system_prompt.json" : "system_prompt.json");
 
-    // 工具表按受众建好。子代理那份天然不含 spawn_subagent,
-    // 所以"不许套娃"不再需要运行期判断
+    // 工具表按受众建好:子代理那份天然不含 spawn_subagent
     refresh_tools();
 }
 
@@ -250,8 +248,7 @@ void Agent::refresh_tools()
     for (const auto& e : mcp::McpRegistry::instance().tool_entries())
         m_tools.add(e);
 
-    // 只有主代理能开子代理。子代理的表里根本没有这个工具,
-    // 于是"不许套娃"从"运行时按受众过滤"变成了"构造期就不放"
+    // 只有主代理能开子代理:构造期就不放进表,不用运行期过滤
     if (!m_isSubagent)
         m_tools.add(make_spawn_entry());
 
@@ -269,8 +266,7 @@ std::shared_ptr<const ToolEntry> Agent::make_spawn_entry()
     e->parameters = make_schema(
         R"({"type":"object","properties":{"task":{"type":"string","description":"交给子代理的完整任务描述,需包含足够上下文和明确的期望产出"}},"required":["task"]})");
 
-    // 捕获 this。共享模板不能捕获某个具体 Agent,所以这个工具由 Agent
-    // 自己注册 —— 顺带让每个 Agent 可以有一套自己的子代理策略
+    // 捕获 this。共享模板不能捕获具体 Agent,所以由 Agent 自己注册
     e->fn = [this](const std::string& argument, ToolContext& ctx)
     { return run_subagent(argument, ctx); };
 
@@ -292,8 +288,7 @@ ToolResult Agent::run_subagent(const std::string& argument, ToolContext& ctx)
         return tool_fail("task 不能为空");
     }
 
-    // 子代理的表里没有这个工具,正常路径到不了这里。
-    // 保留这层是因为 Tools 可以被外部拼装,防御性留一道
+    // 子代理的表里没有这个工具,正常到不了这里;Tools 可被外部拼装,留一道防御
     if (ctx.depth >= kMaxSubagentDepth)
     {
         return tool_fail("子代理不能再启动子代理(当前嵌套深度 " + std::to_string(ctx.depth) + ")");
@@ -303,7 +298,7 @@ ToolResult Agent::run_subagent(const std::string& argument, ToolContext& ctx)
     sub.add_client(ctx.subagent_client);
     sub.set_tool_depth(ctx.depth + 1);
 
-    // 同步 debuger / reporter / 三个外部模型,让子代理能继续用当前的配置
+    // 同步 debuger 和三个外部模型
     sub.set_debuger(m_debuger);
     sub.set_subagent_client(ctx.subagent_client);
     sub.set_vision_client(ctx.vision_client);
@@ -322,7 +317,7 @@ ToolContext Agent::make_tool_context()
     ToolContext ctx;
 
     // 三个外部模型默认跟随当前对话客户端,set_* 过的用覆盖值
-    const LLMClient current = current_client();
+    const LLMClient& current = current_client();
     ctx.subagent_client = m_subagent_client.value_or(current);
     ctx.vision_client = m_vision_client.value_or(current);
     ctx.image_gen_client = m_image_gen_client.value_or(current);
@@ -358,8 +353,7 @@ std::string Agent::run(const std::string& user_input)
     // 不共享 —— 否则嵌套时两边会互相覆盖
     ToolContext tool_ctx = make_tool_context();
 
-    int cnt = 0;
-    while (cnt++ < m_max_turns)
+    for (int turn = 0; turn < m_max_turns; ++turn)
     {
         // 0) 压缩上下文
         if (m_clients[m_current_client].needCompaction)
@@ -403,8 +397,7 @@ std::string Agent::run(const std::string& user_input)
         // 5) 每个 tool_call 回一条 role=tool 消息,id 一一对应
         for (const auto& tc : calls)
         {
-            // 失败统一在这里补 "错误:" 前缀。以前这个前缀散在 69 处各拼一遍,
-            // 工具想表达"我失败了"只能靠改自己的返回值文本
+            // 失败统一在这里补 "错误:" 前缀,工具自己不用拼
             const ToolResult r = m_tools.execute(tc.name, tc.arguments, tool_ctx);
             msg::Message tool_msg =
                 msg::make_text_message(Role::Tool, r ? r.value : "错误:" + r.detail);

@@ -26,7 +26,7 @@ class OpenAIChat final : public IChat
         if (req.messages == nullptr)
             return make_error<ChatResponse>(Err::BadResponse, "messages 不能为空");
 
-        // 1. 组装标准请求体:{model, messages, tools?}
+        // 组装请求体:{model, messages, tools?}
         json body = {
             {"model", m_wire.cfg().model},
             {"messages", encode_messages(*req.messages)},
@@ -37,8 +37,7 @@ class OpenAIChat final : public IChat
         return send(std::move(body), req.on_reasoning);
     }
 
-    // 单轮多模态：一条 user 消息，content 是 [文字, 图片] 的 part 数组。
-    // 跟 chat 共用同一个端点、同一套鉴权和错误处理，只是 messages 里那一条不同
+    // 单轮多模态:一条 user 消息,content 是 [文字, 图片] 数组。端点/鉴权/错误处理都跟 chat 共用
     Result<ChatResponse> vision(const VisionRequest& req) override
     {
         if (req.image_url.empty())
@@ -54,8 +53,7 @@ class OpenAIChat final : public IChat
     }
 
    private:
-    // 按 stream 配置发请求:关就走普通 JSON,开就走 SSE 增量解析。
-    // body 里不用自己填 stream,这里统一加
+    // 按 stream 配置发:关走普通 JSON,开走 SSE。body 里的 stream 字段在这里统一加
     Result<ChatResponse> send(json body,
                               const std::function<void(const std::string&)>& on_reasoning)
     {

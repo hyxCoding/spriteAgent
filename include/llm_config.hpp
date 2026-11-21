@@ -2,7 +2,6 @@
 
 #include <json.hpp>
 #include <string>
-#include <vector>
 
 struct LLMConfig
 {
@@ -29,20 +28,4 @@ struct LLMConfig
 
     // 从配置文件里的一条读出来。缺省值以成员初始化为准,配置里写了的才覆盖
     static LLMConfig from_json(const nlohmann::json& j);
-
-    // 上面这些字段在配置文件里的键名。加载时整份配置塞进 extra_body,
-    // 再把这几个键摘掉,剩下的原样发出去
-    static std::vector<const char*> consumed_keys()
-    {
-        return {
-            "base_url",
-            "model",
-            "api_key",
-            "protocol",
-            "context_length",
-            "compaction_threshold",
-            "image_gen_return_kind",
-            "stream",
-        };
-    }
 };
