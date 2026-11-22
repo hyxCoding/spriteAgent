@@ -343,13 +343,13 @@ save_bounds_preview(const Image& src, const std::vector<Rect>& bounds, const std
 
     // 坐标按 ratio 换算到缩略图
     const auto draw_frame = [&put, tw, th, ratio](const Rect& r)
-    {   
+    {
         const int px = 3;
         const int x0 = std::max(0, preview_coord(r.x, ratio));
         const int y0 = std::max(0, preview_coord(r.y, ratio));
         const int x1 = std::min(tw - 1, preview_coord(r.x + r.w, ratio) - 1);
         const int y1 = std::min(th - 1, preview_coord(r.y + r.h, ratio) - 1);
-        for(int i = 1; i <= px ;++i)
+        for (int i = 1; i <= px; ++i)
         {
             for (int x = x0 - i; x <= x1 + i; ++x)
             {
@@ -363,7 +363,6 @@ save_bounds_preview(const Image& src, const std::vector<Rect>& bounds, const std
                 put(x1 + i, y, 220, 30, 30);
             }
         }
-
     };
 
     for (const Rect& r : bounds)
