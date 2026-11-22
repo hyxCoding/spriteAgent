@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <json.hpp>
 #include <string>
 #include <system_error>
@@ -342,6 +343,103 @@ bool write_bytes_atomic(const std::string& out, const std::string& bytes, ToolRe
     }  // 必须先关文件再改名:Windows 上文件还开着时 rename 会失败
 
     return promote(tmp, out, e);
+}
+
+// 原图坐标 -> 缩略图坐标。画框和给模型的文本共用,保证两边对得上
+int preview_coord(int v, double ratio)
+{
+    return static_cast<int>(std::lround(static_cast<double>(v) * ratio));
+}
+
+// 把包围盒画成红框缩略图存到 path,给视觉模型看。
+// 最长边夹在 [512, 768]:太小看不清碎块,太大既慢又费 token。
+// 返回实际缩放比(0 = 失败):调用方得把包围盒坐标一并发给模型,模型才能把框和编号对上
+double
+save_bounds_preview(const Image& src, const std::vector<Rect>& bounds, const std::string& path)
+{
+    if (src.empty() || !src.hasAlpha())
+        return 0.0;
+
+    constexpr int kMinSide = 512;
+    constexpr int kMaxSide = 768;
+    const int side = std::max(src.width(), src.height());
+
+    double factor = 1.0;
+    if (side > kMaxSide)
+        factor = static_cast<double>(kMaxSide) / static_cast<double>(side);
+    else if (side < kMinSide)
+        factor = static_cast<double>(kMinSide) / static_cast<double>(side);
+
+    Image preview = src;  // 拷一份,不动入参
+    if (factor != 1.0 && !preview.scale(static_cast<float>(factor), static_cast<float>(factor)))
+        return 0.0;
+
+    // 实际缩放比按缩放后的尺寸算,和 Image::scale 内部的取整保持一致
+    const double ratio = static_cast<double>(preview.width()) / static_cast<double>(src.width());
+
+    const int tw = preview.width();
+    const int th = preview.height();
+    const std::size_t w = static_cast<std::size_t>(tw);
+    const std::size_t h = static_cast<std::size_t>(th);
+
+    unsigned char* px = preview.mutableData();
+    if (!px)
+        return 0.0;
+
+    // 透明部分铺白底:alpha=0 的直接变白,边缘按 alpha 混到白底上,最后统一置不透明 ——
+    // 服务端怎么合成 alpha 不可控,自己铺一次,深色角色才不会糊成一片
+    for (std::size_t i = 0; i < w * h; ++i)
+    {
+        const int a = px[i * 4 + 3];
+        for (std::size_t c = 0; c < 3; ++c)
+        {
+            px[i * 4 + c] = static_cast<unsigned char>(
+                (static_cast<int>(px[i * 4 + c]) * a + 255 * (255 - a)) / 255);
+        }
+        px[i * 4 + 3] = 255;
+    }
+
+    const auto put = [px, w, h](int x, int y, int r, int g, int b)
+    {
+        if (x < 0 || y < 0 || static_cast<std::size_t>(x) >= w || static_cast<std::size_t>(y) >= h)
+        {
+            return;
+        }
+        const std::size_t i = (static_cast<std::size_t>(y) * w + static_cast<std::size_t>(x)) * 4;
+        px[i] = static_cast<unsigned char>(r);
+        px[i + 1] = static_cast<unsigned char>(g);
+        px[i + 2] = static_cast<unsigned char>(b);
+    };
+
+    // 2px 红框,坐标按 ratio 换算到缩略图
+    const auto draw_frame = [&put, tw, th, ratio](const Rect& r)
+    {
+        const int x0 = std::max(0, preview_coord(r.x, ratio));
+        const int y0 = std::max(0, preview_coord(r.y, ratio));
+        const int x1 = std::min(tw - 1, preview_coord(r.x + r.w, ratio) - 1);
+        const int y1 = std::min(th - 1, preview_coord(r.y + r.h, ratio) - 1);
+        for (int x = x0; x <= x1; ++x)
+        {
+            put(x, y0, 220, 30, 30);
+            put(x, y0 + 1, 220, 30, 30);
+            put(x, y1, 220, 30, 30);
+            put(x, y1 - 1, 220, 30, 30);
+        }
+        for (int y = y0; y <= y1; ++y)
+        {
+            put(x0, y, 220, 30, 30);
+            put(x0 + 1, y, 220, 30, 30);
+            put(x1, y, 220, 30, 30);
+            put(x1 - 1, y, 220, 30, 30);
+        }
+    };
+
+    for (const Rect& r : bounds)
+        draw_frame(r);
+
+    if (!preview.save(path))
+        return 0.0;
+    return ratio;
 }
 
 }  // namespace
@@ -893,7 +991,7 @@ ToolResult ImageTool::image_stitch(const std::string& argument)
     return tool_ok(msg + lossy_note(out_path));
 }
 
-ToolResult ImageTool::image_register_bounds(const std::string& argument)
+ToolResult ImageTool::image_register_bounds(const std::string& argument, const ToolContext& ctx)
 {
     json j;
     ToolResult e;
@@ -903,25 +1001,6 @@ ToolResult ImageTool::image_register_bounds(const std::string& argument)
     Target t;
     if (!parse_target(j, t, e))
         return e;
-
-    int rows = 0;
-    int cols = 0;
-    int frames = 0;
-    if (!json_util::get_int(j, "rows", rows) || !json_util::get_int(j, "cols", cols)
-        || !json_util::get_int(j, "frames", frames))
-    {
-        return tool_fail("需要整数参数 rows / cols / frames:原图网格的行数、列数,以及实际帧数");
-    }
-    if (rows <= 0 || cols <= 0 || frames <= 0)
-        return tool_fail("rows / cols / frames 必须大于 0");
-    if (rows > kMaxGridSide || cols > kMaxGridSide)
-        return tool_fail("参数 rows / cols 超过上限 " + std::to_string(kMaxGridSide));
-    if (frames > rows * cols)
-    {
-        return tool_fail("网格放不下:" + std::to_string(rows) + " 行 x " + std::to_string(cols)
-                         + " 列最多 " + std::to_string(rows * cols)
-                         + " 帧,而 frames=" + std::to_string(frames));
-    }
 
     float fill = 0.8f;
     float pivot_x = 0.5f;
@@ -962,11 +1041,159 @@ ToolResult ImageTool::image_register_bounds(const std::string& argument)
         }
     }
 
-    if (!sprite::register_bounds(tmp, rows, cols, frames, fill, pivot_x, pivot_y))
+    // alpha 会把一个角色拆成多块(分离的手臂、披风、影子),让视觉模型判断哪些其实是一帧。
+    // 用红框缩略图 + 坐标列表提问,模型只回 JSON 分组;任何一步失败都保留原始包围盒继续拼
+    std::string merge_note;
+    int merged = 0;
+    const auto merge =
+        [&ctx, &tmp, &merge_note, &merged](const Image& src, std::vector<Rect>& bounds)
+    {
+        const int before = static_cast<int>(bounds.size());
+        merged = before;
+        if (before < 2)
+            return;  // 只有一块,没什么可合并的
+
+        if (ctx.vision_client.config.model.empty())
+        {
+            merge_note = "未配置视觉模型,跳过包围盒合并";
+            return;
+        }
+
+        const std::string shot = tmp + ".bounds.png";
+        const double ratio = save_bounds_preview(src, bounds, shot);
+        if (ratio <= 0.0)
+        {
+            merge_note = "生成标注缩略图失败,跳过包围盒合并";
+            return;
+        }
+
+        // 图上的红框和文本里的编号靠位置对应。坐标先换算到缩略图,省得模型自己做除法
+        std::string list;
+        for (std::size_t i = 0; i < bounds.size(); ++i)
+        {
+            const Rect& r = bounds[i];
+            list += std::to_string(i) + ": x=" + std::to_string(preview_coord(r.x, ratio))
+                    + " y=" + std::to_string(preview_coord(r.y, ratio))
+                    + " w=" + std::to_string(std::max(1, preview_coord(r.w, ratio)))
+                    + " h=" + std::to_string(std::max(1, preview_coord(r.h, ratio))) + "\n";
+        }
+
+        json ask;
+        ask["path"] = shot;
+        ask["requirement"] =
+            "这张图是从一张精灵图里按像素连通区域自动分割的结果,红色矩形框标出了每一块。\n"
+            "每个框的编号和位置(单位:图中像素):\n"
+            + list
+            + "同一个角色常被拆成多块(比如身体和分离的部分特效),"
+              "请判断哪些编号其实属于同一帧。\n"
+              "只输出 JSON,不要解释,格式:{\"merge\":[[0,2],[1],[3,4]]}\n"
+              "每个编号必须且只能出现一次;单独成一帧的组里只放一个编号。";
+
+        const ToolResult resp = ImageTool::recognize_image(ask.dump(), ctx);
+
+        std::error_code ignored;
+        fs::remove(encoding::to_path(shot), ignored);  // 临时图不管成败都删掉
+
+        if (!resp)
+        {
+            merge_note = "视觉模型调用失败(" + resp.detail + "),跳过包围盒合并";
+            return;
+        }
+
+        // 模型可能带 ```json 围栏或前后解释,只取最外层那一对花括号
+        const std::string& answer = resp.value;
+        const auto lb = answer.find('{');
+        const auto rb = answer.rfind('}');
+        if (lb == std::string::npos || rb == std::string::npos || rb < lb)
+        {
+            merge_note = "视觉模型没有返回 JSON,跳过包围盒合并";
+            return;
+        }
+
+        const json parsed = json::parse(answer.substr(lb, rb - lb + 1), nullptr, false);
+        if (!parsed.is_object() || !parsed.contains("merge") || !parsed["merge"].is_array())
+        {
+            merge_note = "视觉模型返回的分组格式不对,跳过包围盒合并";
+            return;
+        }
+
+        const std::size_t n = bounds.size();
+        std::vector<int> group(n, -1);  // 下标 -> 组号
+        std::vector<std::vector<int>> groups;
+
+        for (const auto& g : parsed["merge"])
+        {
+            if (!g.is_array())
+                continue;
+
+            std::vector<int> members;
+            for (const auto& v : g)
+            {
+                if (!v.is_number_integer())
+                    continue;
+                const int idx = v.get<int>();
+                if (idx < 0 || static_cast<std::size_t>(idx) >= n)
+                    continue;
+                const std::size_t k = static_cast<std::size_t>(idx);
+                if (group[k] != -1)
+                    continue;  // 同一个编号出现两次,后面那次丢掉
+                group[k] = static_cast<int>(groups.size());
+                members.push_back(idx);
+            }
+            if (!members.empty())
+                groups.push_back(std::move(members));
+        }
+
+        // 模型没提到的编号各自成一组
+        for (std::size_t i = 0; i < n; ++i)
+        {
+            if (group[i] != -1)
+                continue;
+            group[i] = static_cast<int>(groups.size());
+            groups.push_back({static_cast<int>(i)});
+        }
+
+        // 按组内最小下标的位置输出,保持原来从上到下、从左到右的顺序
+        std::vector<Rect> next;
+        std::vector<bool> placed(groups.size(), false);
+        next.reserve(groups.size());
+        for (std::size_t i = 0; i < n; ++i)
+        {
+            const std::size_t g = static_cast<std::size_t>(group[i]);
+            if (placed[g])
+                continue;
+            placed[g] = true;
+
+            Rect u = bounds[i];
+            for (const int m : groups[g])
+            {
+                const Rect& r = bounds[static_cast<std::size_t>(m)];
+                const int x0 = std::min(u.x, r.x);
+                const int y0 = std::min(u.y, r.y);
+                const int x1 = std::max(u.x + u.w, r.x + r.w);
+                const int y1 = std::max(u.y + u.h, r.y + r.h);
+                u = Rect{x0, y0, x1 - x0, y1 - y0};
+            }
+            next.push_back(u);
+        }
+
+        if (next.empty())
+            return;
+
+        bounds = std::move(next);
+        merged = static_cast<int>(bounds.size());
+        if (merged != before)
+        {
+            merge_note = "视觉模型把 " + std::to_string(before) + " 个包围盒合并成 "
+                         + std::to_string(merged) + " 个";
+        }
+    };
+
+    if (!sprite::register_bounds(tmp, fill, pivot_x, pivot_y, merge))
     {
         std::error_code ignored;
         fs::remove(encoding::to_path(tmp), ignored);
-        return tool_fail("帧对齐失败(alpha 分割出的块数与 frames 不符、网格也放不下,或写入失败)");
+        return tool_fail("帧对齐失败(alpha 分割不出内容、拼接超出尺寸上限,或写入失败)");
     }
     if (!promote(tmp, t.out, e))
         return e;
@@ -975,9 +1202,10 @@ ToolResult ImageTool::image_register_bounds(const std::string& argument)
     Image out;
     const std::string after = out.load(t.out) ? size_of(out) : std::string("未知");
 
-    std::string msg = "已对齐 " + std::to_string(frames) + " 帧: " + t.in + " (" + size_of(img)
+    std::string msg = "已对齐 " + std::to_string(merged) + " 帧: " + t.in + " (" + size_of(img)
                       + ") -> " + t.out + " (" + after + ")";
-    msg += "\n网格: " + std::to_string(rows) + " 行 x " + std::to_string(cols) + " 列,对齐: pivot "
-           + num(pivot_x) + ", " + num(pivot_y) + ",fill_ratio " + num(fill);
+    msg += "\n对齐: pivot " + num(pivot_x) + ", " + num(pivot_y) + ",fill_ratio " + num(fill);
+    if (!merge_note.empty())
+        msg += "\n" + merge_note;
     return tool_ok(msg + lossy_note(t.out));
 }

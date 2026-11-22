@@ -11,7 +11,7 @@
 namespace sprite
 {
 
-bool alpha_connected_bounds(const Image& src, std::vector<Rect>& out, int rows, int cols)
+bool alpha_connected_bounds(const Image& src, std::vector<Rect>& out)
 {
     if (src.empty() || !src.hasAlpha())
         return false;
@@ -85,34 +85,58 @@ bool alpha_connected_bounds(const Image& src, std::vector<Rect>& out, int rows, 
         }
     }
 
-    int f_w = src.width() / cols;
-    int f_h = src.height() / rows;
-
-    if (f_w * f_h == 0)
-    {
-        return false;
-    }
-
-    std::sort(out.begin(), out.end(), [f_w, f_h](const Rect& a, const Rect& b) { // 保持顺序
-            const int ra = a.y / f_h;
-            const int rb = b.y / f_h;
-            const int ca = a.x / f_w;
-            const int cb = b.x / f_w;
-            if (ra != rb) return ra < rb;
-            return ca < cb;
-    });
     return true;
 }
 
+int sort_frames(std::vector<Rect>& bounds)  // 返回cols
+{
+    auto vec = std::move(bounds);
+    std::sort(vec.begin(), vec.end(), [](const Rect& a, const Rect& b) { return a.y < b.y; });
+
+    std::vector<Rect> res;
+    int r = vec.front().y + vec.front().h;
+    int cols = 0;
+    for (const auto& rect : vec)
+    {
+        if (rect.y <= r)
+        {
+            res.push_back(rect);
+        }
+
+        else
+        {
+            std::sort(
+                res.begin(), res.end(), [](const Rect& a, const Rect& b) { return a.x < b.x; });
+            cols = std::max(cols, static_cast<int>(res.size()));
+            for (const auto& x : res)
+            {
+                bounds.push_back(x);
+            }
+            res.clear();
+            r = rect.y + rect.h;
+        }
+    }
+
+    if (!res.empty())
+    {
+        std::sort(res.begin(), res.end(), [](const Rect& a, const Rect& b) { return a.x < b.x; });
+        cols = std::max(cols, static_cast<int>(res.size()));
+        for (const auto& x : res)
+        {
+            bounds.push_back(x);
+        }
+    }
+
+    return cols;
+}
+
 bool register_bounds(const std::string& path,
-                     int rows,
-                     int cols,
-                     int frames,
                      float fill_ratio,
                      float pivot_x,
-                     float pivot_y)
+                     float pivot_y,
+                     std::function<void(const Image&, std::vector<Rect>&)> merge)
 {
-    if (path.empty() || rows <= 0 || cols <= 0 || frames <= 0)
+    if (path.empty())
         return false;
     if (!std::isfinite(fill_ratio) || fill_ratio < 0.0f || fill_ratio > 1.0f)
         return false;
@@ -123,7 +147,6 @@ bool register_bounds(const std::string& path,
     }
 
     Image src;
-    bool trim = false;
     if (!src.load(path))
         return false;
 
@@ -131,42 +154,21 @@ bool register_bounds(const std::string& path,
     if (!src.hasAlpha())
         return false;
 
-    // ---- 1) 包围盒 ----
+    // 包围盒
     std::vector<Rect> bounds;
-    if (!alpha_connected_bounds(src, bounds, rows, cols))
+    if (!alpha_connected_bounds(src, bounds))
         return false;
 
-    if (static_cast<int>(bounds.size()) != frames)
-    {
-        // alpha 分割失败,退回固定网格
-        trim = true;
-        const int cell_w = src.width() / cols;
-        const int cell_h = src.height() / rows;
-        if (cell_w <= 0 || cell_h <= 0)
-            return false;
+    if (bounds.empty())  // 透明精灵图直接当对齐成功
+        return true;
 
-        bounds.clear();
-        for (int r = 0; r < rows; ++r)
-        {
-            for (int c = 0; c < cols; ++c)
-            {
-                if (static_cast<int>(bounds.size()) >= frames)
-                    break;
-                bounds.push_back({c * cell_w, r * cell_h, cell_w, cell_h});
-            }
-        }
-    }
-    if (static_cast<int>(bounds.size()) != frames)
-        return false;
+    merge(src, bounds);  // 视觉模型合并包围盒
 
-    // ---- 2) 裁剪 ----
+    int cols = sort_frames(bounds);
+    int rows = static_cast<int>(bounds.size() + cols - 1) / cols;
+
     const std::vector<Image> cropped = src.crop_by_rects(bounds);
-    if (static_cast<int>(cropped.size()) != frames)
-        return false;
 
-    // ---- 3) 拼接 ----
-    // 格子取所有包围盒的最大宽高,所以 scale 恒为 1,不放大也不缩小;
-    // 已经按包围盒裁过,不再裁边
     int cell_w = 1;
     int cell_h = 1;
     for (const Rect& r : bounds)
@@ -175,7 +177,7 @@ bool register_bounds(const std::string& path,
         cell_h = std::max(cell_h, r.h);
     }
 
-    return stitch(cropped, path, rows, cols, cell_w, cell_h, fill_ratio, pivot_x, pivot_y, trim);
+    return stitch(cropped, path, rows, cols, cell_w, cell_h, fill_ratio, pivot_x, pivot_y, false);
 }
 
 bool stitch(const std::vector<Image>& frames,

@@ -146,10 +146,11 @@ const std::vector<std::shared_ptr<const ToolEntry>>& builtin_templates()
         out.push_back(make_entry(
             "image_register_bounds",
             "帧对齐:修一张已经排成网格的精灵图。先按 alpha 把每帧的连通区域分割出来取包围盒,"
-            "再按包围盒裁掉多余空白、用统一的缩放系数按 pivot 锚点重拼,结果写回原图。"
+            "再用视觉模型把属于同一帧的碎块合并,按包围盒裁掉多余空白、用统一的缩放系数按 pivot "
+            "锚点重拼,结果写回原图。"
             "适合手绘或生图出来的图集里各帧大小不一、位置对不齐的情况。要求 4 通道(带 alpha)",
-            R"({"type":"object","properties":{"path":{"type":"string","description":"输入图集路径"},"rows":{"type":"integer","description":"原图网格行数"},"cols":{"type":"integer","description":"原图网格列数"},"frames":{"type":"integer","description":"实际帧数,可以少于 rows*cols"},"out_path":{"type":"string","description":"输出路径。省略则覆盖 path"},"fill_ratio":{"type":"number","description":"每帧内容最多占格子的比例,0 到 1,默认 0.8"},"pivot_x":{"type":"number","description":"对齐锚点横向位置,0 到 1,默认 0.5 表示居中"},"pivot_y":{"type":"number","description":"对齐锚点纵向位置,0 到 1,默认 1.0 表示脚底;角色动画用 1.0,图标用 0.5"}},"required":["path","rows","cols","frames"]})",
-            plain(ImageTool::image_register_bounds)));
+            R"({"type":"object","properties":{"path":{"type":"string","description":"输入图集路径"},"out_path":{"type":"string","description":"输出路径。省略则覆盖 path"},"fill_ratio":{"type":"number","description":"每帧内容最多占格子的比例,0 到 1,默认 0.8"},"pivot_x":{"type":"number","description":"对齐锚点横向位置,0 到 1,默认 0.5 表示居中"},"pivot_y":{"type":"number","description":"对齐锚点纵向位置,0 到 1,默认 1.0 表示脚底;角色动画用 1.0,图标用 0.5"}},"required":["path"]})",
+            ImageTool::image_register_bounds));
 
         // shell_tool() 是函数内静态实例,得现取,不能直接取成员函数指针
         out.push_back(make_entry(
