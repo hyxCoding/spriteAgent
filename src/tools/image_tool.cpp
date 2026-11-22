@@ -76,18 +76,8 @@ bool parse_target(const json& j, Target& t, ToolResult& e)
     return true;
 }
 
-// 拼接用的一帧:要么直接是一张图,要么是"从某张图里裁出这块矩形"
-struct FrameSpec
-{
-    std::string path;
-    bool has_rect = false;
-    int x = 0;
-    int y = 0;
-    int w = 0;
-    int h = 0;
-};
-
-bool parse_frames(const json& j, std::vector<FrameSpec>& out, ToolResult& e)
+// 拼接用的帧列表:每项必须是一个图片路径字符串
+bool parse_frames(const json& j, std::vector<std::string>& out, ToolResult& e)
 {
     auto it = j.find("frames");
     if (it == j.end() || !it->is_array())
@@ -109,51 +99,12 @@ bool parse_frames(const json& j, std::vector<FrameSpec>& out, ToolResult& e)
     for (std::size_t i = 0; i < it->size(); ++i)
     {
         const auto& item = (*it)[i];
-        const std::string at = "frames[" + std::to_string(i) + "]";
-
-        FrameSpec f;
-        if (item.is_string())
+        if (!item.is_string() || item.get_ref<const std::string&>().empty())
         {
-            f.path = item.get<std::string>();
-        }
-        else if (item.is_object())
-        {
-            if (!json_util::get_str(item, "path", f.path))
-            {
-                e = tool_fail(at + " 缺少字符串字段 path");
-                return false;
-            }
-
-            // 四个坐标只要出现一个,就必须四个齐全
-            if (item.contains("x") || item.contains("y") || item.contains("w")
-                || item.contains("h"))
-            {
-                if (!json_util::get_int(item, "x", f.x) || !json_util::get_int(item, "y", f.y)
-                    || !json_util::get_int(item, "w", f.w) || !json_util::get_int(item, "h", f.h))
-                {
-                    e = tool_fail(at + " 的裁剪矩形需要 x / y / w / h 四个整数同时给出");
-                    return false;
-                }
-                if (f.x < 0 || f.y < 0 || f.w <= 0 || f.h <= 0)
-                {
-                    e = tool_fail(at + " 的 x / y 不能为负,w / h 必须大于 0");
-                    return false;
-                }
-                f.has_rect = true;
-            }
-        }
-        else
-        {
-            e = tool_fail(at + " 必须是图片路径字符串,或 {path,x,y,w,h} 对象");
+            e = tool_fail("frames[" + std::to_string(i) + "] 必须是非空的图片路径字符串");
             return false;
         }
-
-        if (f.path.empty())
-        {
-            e = tool_fail(at + " 的 path 为空");
-            return false;
-        }
-        out.push_back(std::move(f));
+        out.push_back(item.get<std::string>());
     }
     return true;
 }
@@ -165,27 +116,6 @@ bool opt_int(const json& j, const char* key, int& out, ToolResult& e)
         return true;
     e = tool_fail(std::string("参数 ") + key + " 必须是整数");
     return false;
-}
-
-// 可选的 0-1 之间的小数字段(含 0 和 1):没给就保持 out 原值不动
-bool opt_ratio(const json& j, const char* key, float& out, ToolResult& e)
-{
-    if (!j.contains(key))
-        return true;
-
-    double v = 0.0;
-    if (!json_util::get_num(j, key, v))
-    {
-        e = tool_fail(std::string("参数 ") + key + " 必须是数字");
-        return false;
-    }
-    if (v < 0.0 || v > 1.0)
-    {
-        e = tool_fail(std::string("参数 ") + key + " 必须在 0 到 1 之间");
-        return false;
-    }
-    out = static_cast<float>(v);
-    return true;
 }
 
 // ---------- 路径与写盘 ----------
@@ -411,27 +341,29 @@ save_bounds_preview(const Image& src, const std::vector<Rect>& bounds, const std
         px[i + 2] = static_cast<unsigned char>(b);
     };
 
-    // 2px 红框,坐标按 ratio 换算到缩略图
+    // 坐标按 ratio 换算到缩略图
     const auto draw_frame = [&put, tw, th, ratio](const Rect& r)
-    {
+    {   
+        const int px = 3;
         const int x0 = std::max(0, preview_coord(r.x, ratio));
         const int y0 = std::max(0, preview_coord(r.y, ratio));
         const int x1 = std::min(tw - 1, preview_coord(r.x + r.w, ratio) - 1);
         const int y1 = std::min(th - 1, preview_coord(r.y + r.h, ratio) - 1);
-        for (int x = x0; x <= x1; ++x)
+        for(int i = 1; i <= px ;++i)
         {
-            put(x, y0, 220, 30, 30);
-            put(x, y0 + 1, 220, 30, 30);
-            put(x, y1, 220, 30, 30);
-            put(x, y1 - 1, 220, 30, 30);
+            for (int x = x0 - i; x <= x1 + i; ++x)
+            {
+                put(x, y0 - i, 220, 30, 30);
+                put(x, y1 + i, 220, 30, 30);
+            }
+
+            for (int y = y0 - i; y <= y1 + i; ++y)
+            {
+                put(x0 - i, y, 220, 30, 30);
+                put(x1 + i, y, 220, 30, 30);
+            }
         }
-        for (int y = y0; y <= y1; ++y)
-        {
-            put(x0, y, 220, 30, 30);
-            put(x0 + 1, y, 220, 30, 30);
-            put(x1, y, 220, 30, 30);
-            put(x1 - 1, y, 220, 30, 30);
-        }
+
     };
 
     for (const Rect& r : bounds)
@@ -829,21 +761,20 @@ ToolResult ImageTool::image_stitch(const std::string& argument)
         return tool_fail("缺少非空的字符串参数 out_path(图集是新文件,不会自动覆盖某张输入图)");
     }
 
-    std::vector<FrameSpec> specs;
-    if (!parse_frames(j, specs, e))
+    std::vector<std::string> paths;
+    if (!parse_frames(j, paths, e))
         return e;
 
-    // ---- 逐帧读入,带矩形的先裁 ----
+    // ---- 逐帧读入 ----
     std::vector<Image> frames;
-    frames.reserve(specs.size());
-    for (std::size_t i = 0; i < specs.size(); ++i)
+    frames.reserve(paths.size());
+    for (std::size_t i = 0; i < paths.size(); ++i)
     {
-        const FrameSpec& s = specs[i];
         const std::string at = "frames[" + std::to_string(i) + "]";
 
         Image img;
-        if (!img.load(s.path))
-            return tool_fail(at + " 无法读取: " + s.path);
+        if (!img.load(paths[i]))
+            return tool_fail(at + " 无法读取: " + paths[i]);
 
         // 图集固定 4 通道,不做转换
         if (!img.hasAlpha())
@@ -851,48 +782,22 @@ ToolResult ImageTool::image_stitch(const std::string& argument)
             return tool_fail(at + " 是 " + std::to_string(img.channels())
                              + " 通道,没有 alpha;图集只接受 4 通道图");
         }
-
-        if (s.has_rect)
-        {
-            if (s.x > img.width() || s.y > img.height() || s.w > img.width() - s.x
-                || s.h > img.height() - s.y)
-            {
-                return tool_fail(at + " 的矩形超出图片范围(图片 " + size_of(img)
-                                 + ",请求 x=" + std::to_string(s.x) + " y=" + std::to_string(s.y)
-                                 + " w=" + std::to_string(s.w) + " h=" + std::to_string(s.h) + ")");
-            }
-            if (!img.crop(s.x, s.y, s.w, s.h))
-                return tool_fail(at + " 裁剪失败");
-        }
         frames.push_back(std::move(img));
     }
 
     const int n = static_cast<int>(frames.size());
 
-    // ---- 单帧格子尺寸:没指定就取所有帧里最大的 ----
-    int frame_w = 0;
-    int frame_h = 0;
-    if (!opt_int(j, "frame_width", frame_w, e))
-        return e;
-    if (!opt_int(j, "frame_height", frame_h, e))
-        return e;
-    if (frame_w <= 0 || frame_h <= 0)
+    // ---- 单帧格子尺寸:取所有帧里最大的,帧不缩放 ----
+    int frame_w = 1;
+    int frame_h = 1;
+    for (const auto& f : frames)
     {
-        int max_w = 1;
-        int max_h = 1;
-        for (const auto& f : frames)
-        {
-            max_w = std::max(max_w, f.width());
-            max_h = std::max(max_h, f.height());
-        }
-        if (frame_w <= 0)
-            frame_w = max_w;
-        if (frame_h <= 0)
-            frame_h = max_h;
+        frame_w = std::max(frame_w, f.width());
+        frame_h = std::max(frame_h, f.height());
     }
     if (frame_w > kMaxDim || frame_h > kMaxDim)
     {
-        return tool_fail("单帧格子尺寸超过上限 " + std::to_string(kMaxDim) + "(请求 "
+        return tool_fail("单帧尺寸超过上限 " + std::to_string(kMaxDim) + "(最大帧 "
                          + std::to_string(frame_w) + "x" + std::to_string(frame_h) + ")");
     }
 
@@ -941,16 +846,6 @@ ToolResult ImageTool::image_stitch(const std::string& argument)
     }
 
     // ---- 其余可调参数 ----
-    float fill = 0.8f;
-    float pivot_x = 0.5f;
-    float pivot_y = 1.0f;  // 脚底中心:角色动画的默认锚点
-    if (!opt_ratio(j, "fill_ratio", fill, e))
-        return e;
-    if (!opt_ratio(j, "pivot_x", pivot_x, e))
-        return e;
-    if (!opt_ratio(j, "pivot_y", pivot_y, e))
-        return e;
-
     bool auto_trim = true;
     if (j.contains("auto_trim"))
     {
@@ -966,8 +861,7 @@ ToolResult ImageTool::image_stitch(const std::string& argument)
 
     // 先拼到临时文件再改名,拼失败时目标文件一个字节都没动
     const std::string tmp = tmp_path_of(out_path);
-    if (!sprite::stitch(
-            frames, tmp, rows, cols, frame_w, frame_h, fill, pivot_x, pivot_y, auto_trim))
+    if (!sprite::stitch(frames, tmp, rows, cols, auto_trim))
     {
         std::error_code ignored;
         fs::remove(encoding::to_path(tmp), ignored);
@@ -980,8 +874,8 @@ ToolResult ImageTool::image_stitch(const std::string& argument)
     msg += "\n网格: " + std::to_string(rows) + " 行 x " + std::to_string(cols) + " 列,单帧 "
            + std::to_string(frame_w) + "x" + std::to_string(frame_h) + ",输出 "
            + std::to_string(merged_w) + "x" + std::to_string(merged_h) + ", 4 通道";
-    msg += "\n对齐: pivot " + num(pivot_x) + ", " + num(pivot_y) + ",fill_ratio " + num(fill)
-           + (auto_trim ? ",自动裁边开" : ",自动裁边关");
+    msg += "\n对齐: 原尺寸居中";
+    msg += auto_trim ? ",自动裁边开" : ",自动裁边关";
 
     const int empty_cells = rows * cols - n;
     if (empty_cells > 0)
@@ -1000,16 +894,6 @@ ToolResult ImageTool::image_register_bounds(const std::string& argument, const T
 
     Target t;
     if (!parse_target(j, t, e))
-        return e;
-
-    float fill = 0.8f;
-    float pivot_x = 0.5f;
-    float pivot_y = 1.0f;  // 脚底中心:角色动画的默认锚点
-    if (!opt_ratio(j, "fill_ratio", fill, e))
-        return e;
-    if (!opt_ratio(j, "pivot_x", pivot_x, e))
-        return e;
-    if (!opt_ratio(j, "pivot_y", pivot_y, e))
         return e;
 
     Image img;
@@ -1189,7 +1073,7 @@ ToolResult ImageTool::image_register_bounds(const std::string& argument, const T
         }
     };
 
-    if (!sprite::register_bounds(tmp, fill, pivot_x, pivot_y, merge))
+    if (!sprite::register_bounds(tmp, merge))
     {
         std::error_code ignored;
         fs::remove(encoding::to_path(tmp), ignored);
@@ -1204,7 +1088,6 @@ ToolResult ImageTool::image_register_bounds(const std::string& argument, const T
 
     std::string msg = "已对齐 " + std::to_string(merged) + " 帧: " + t.in + " (" + size_of(img)
                       + ") -> " + t.out + " (" + after + ")";
-    msg += "\n对齐: pivot " + num(pivot_x) + ", " + num(pivot_y) + ",fill_ratio " + num(fill);
     if (!merge_note.empty())
         msg += "\n" + merge_note;
     return tool_ok(msg + lossy_note(t.out));

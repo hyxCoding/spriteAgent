@@ -952,15 +952,15 @@ TEST(ImageTest, PixelOperationsLifecycle)
 }
 
 // ===========================================================================
-// 7. sprite::stitch:统一缩放系数 + pivot 对齐
+// 7. sprite::stitch:格子取最大帧尺寸,帧原尺寸居中
 //
 // 用两种尺寸差很多的帧,验证:
-//   * 所有帧共用一个 scale(不是各自缩到框里)
-//   * pivot 决定锚点落在格子的哪个相对位置
+//   * 格子尺寸 = 所有帧里最大的宽 / 高
+//   * 每帧不缩放,按原尺寸贴在自己格子的正中间
 // 下面的像素坐标是算出来的,注释里写了推导,改 stitch 时对照着看。
 // ===========================================================================
 
-TEST(SpriteStitchTest, UniformScaleAndPivotAlignment)
+TEST(SpriteStitchTest, CellSizeAndCentering)
 {
     TempDir dir;
 
@@ -977,77 +977,45 @@ TEST(SpriteStitchTest, UniformScaleAndPivotAlignment)
 
     const std::vector<Image> frames = {a, b};
 
-    // 格子 6x6、2 列 1 行、fill=1.0
-    //   box = 6x6, max_w = 12, max_h = 8
-    //   统一 scale = min(6/12, 6/8) = 0.5
-    //   A -> 2x4 ;B -> 6x2
-    // 如果按每帧各自缩到框里,A 会变成 3x6 —— 那就是要防的"动画抖动"
-    const std::string out_mid = dir.file("sheet_mid.png");
-    ASSERT_TRUE(sprite::stitch(frames, out_mid, 1, 2, 6, 6, 1.0f, 0.5f, 0.5f, true));
+    // 格子 = 12x8(最大宽 12、最大高 8),1 行 2 列 -> 输出 24x8
+    //   A 4x8  -> begin = (0+(12-4)/2, 0+(8-8)/2) = (4,0)
+    //   B 12x4 -> begin = (12+(12-12)/2, 0+(8-4)/2) = (12,2)
+    const std::string out = dir.file("sheet.png");
+    ASSERT_TRUE(sprite::stitch(frames, out, 1, 2, true));
     {
         Pixels p;
-        ASSERT_TRUE(load_pixels(out_mid, p));
-        EXPECT_EQ(p.w, 12);
-        EXPECT_EQ(p.h, 6);
+        ASSERT_TRUE(load_pixels(out, p));
+        EXPECT_EQ(p.w, 24);
+        EXPECT_EQ(p.h, 8);
         EXPECT_EQ(p.c, 4);
 
-        // A: fw=2 fh=4 -> begin=(0+round(0.5*4), 0+round(0.5*2)) = (2,1)
-        EXPECT_EQ(px(p, 2, 1, 0), 255) << "A 的左上角应该在 (2,1)";
-        EXPECT_EQ(px(p, 2, 1, 3), 255);
-        EXPECT_EQ(px(p, 3, 4, 0), 255) << "A 的右下角应该在 (3,4)";
-        EXPECT_EQ(px(p, 1, 1, 3), 0) << "A 左边应该留白";
+        EXPECT_EQ(px(p, 4, 0, 0), 255) << "A 的左上角应该在 (4,0)";
+        EXPECT_EQ(px(p, 7, 7, 0), 255) << "A 的右下角应该在 (7,7)";
+        EXPECT_EQ(px(p, 4, 0, 3), 255) << "A 应该不透明";
+        EXPECT_EQ(px(p, 3, 0, 3), 0) << "A 左边应该留白";
 
-        // B: fw=6 fh=2 -> begin=(6+round(0.5*0), 0+round(0.5*4)) = (6,2)
-        EXPECT_EQ(px(p, 6, 2, 2), 255) << "B 的左上角应该在 (6,2)";
-        EXPECT_EQ(px(p, 11, 3, 2), 255) << "B 的右下角应该在 (11,3)";
-        EXPECT_EQ(px(p, 6, 1, 3), 0) << "B 上方应该留白";
+        EXPECT_EQ(px(p, 12, 2, 2), 255) << "B 的左上角应该在 (12,2)";
+        EXPECT_EQ(px(p, 23, 5, 2), 255) << "B 的右下角应该在 (23,5)";
+        EXPECT_EQ(px(p, 12, 1, 3), 0) << "B 上方应该留白";
     }
 
-    // pivot = (0.5, 1.0) 脚底中心:A 落在 y=2..5,B 落在 y=4..5
-    const std::string out_bottom = dir.file("sheet_bottom.png");
-    ASSERT_TRUE(sprite::stitch(frames, out_bottom, 1, 2, 6, 6, 1.0f, 0.5f, 1.0f, true));
-    {
-        Pixels p;
-        ASSERT_TRUE(load_pixels(out_bottom, p));
-        EXPECT_EQ(px(p, 2, 2, 0), 255) << "A 应该贴到格子底部";
-        EXPECT_EQ(px(p, 2, 5, 0), 255);
-        EXPECT_EQ(px(p, 2, 1, 3), 0) << "A 上方应该留白";
-        EXPECT_EQ(px(p, 6, 4, 2), 255) << "B 应该贴到格子底部";
-        EXPECT_EQ(px(p, 6, 5, 2), 255);
-    }
-
-    // pivot = (0,0) 左上对齐
-    const std::string out_tl = dir.file("sheet_tl.png");
-    ASSERT_TRUE(sprite::stitch(frames, out_tl, 1, 2, 6, 6, 1.0f, 0.0f, 0.0f, true));
-    {
-        Pixels p;
-        ASSERT_TRUE(load_pixels(out_tl, p));
-        EXPECT_EQ(px(p, 0, 0, 0), 255) << "A 应该贴左上角";
-        EXPECT_EQ(px(p, 6, 0, 2), 255) << "B 应该贴左上角";
-    }
-
-    // ---- 参数校验:fill / pivot 必须落在 0 到 1 ----
-    EXPECT_FALSE(sprite::stitch(frames, dir.file("bad1.png"), 1, 2, 6, 6, -0.1f, 0.5f, 0.5f, true));
-    EXPECT_FALSE(sprite::stitch(frames, dir.file("bad2.png"), 1, 2, 6, 6, 1.1f, 0.5f, 0.5f, true));
-    EXPECT_FALSE(sprite::stitch(frames, dir.file("bad3.png"), 1, 2, 6, 6, 1.0f, -0.1f, 0.5f, true));
-    EXPECT_FALSE(sprite::stitch(frames, dir.file("bad4.png"), 1, 2, 6, 6, 1.0f, 0.5f, 1.1f, true));
+    // ---- 空帧集 / 行列非正 / 合并尺寸超单图上限 ----
+    EXPECT_FALSE(sprite::stitch(std::vector<Image>{}, dir.file("never.png"), 1, 1, true))
+        << "没有帧时不该写出文件";
+    EXPECT_FALSE(sprite::stitch(frames, dir.file("no_rows.png"), 0, 2, true))
+        << "rows 为 0 应该失败";
+    EXPECT_FALSE(sprite::stitch(frames, dir.file("no_cols.png"), 1, 0, true))
+        << "cols 为 0 应该失败";
+    EXPECT_FALSE(sprite::stitch(frames, dir.file("too_wide.png"), 1, 100000, true))
+        << "合并宽度超上限应该失败";  // 100000*12 > 8192
 
     // ---- 3 通道帧被拒:图集只接受 4 通道 ----
     const std::string rgb3 = dir.file("rgb3.png");
     ASSERT_TRUE(make_solid(rgb3, 4, 4, 3, 10, 20, 30, 255));
     Image rgb(rgb3);
     ASSERT_FALSE(rgb.empty());
-    EXPECT_FALSE(sprite::stitch(
-        std::vector<Image>{rgb}, dir.file("rgb3_out.png"), 1, 1, 4, 4, 1.0f, 0.5f, 0.5f, true))
+    EXPECT_FALSE(sprite::stitch(std::vector<Image>{rgb}, dir.file("rgb3_out.png"), 1, 1, true))
         << "3 通道帧应该被拒绝";
-
-    // ---- 空帧集 / 合并尺寸超单图上限 ----
-    EXPECT_FALSE(sprite::stitch(
-        std::vector<Image>{}, dir.file("never.png"), 1, 1, 6, 6, 1.0f, 0.5f, 0.5f, true))
-        << "没有帧时不该写出文件";
-    EXPECT_FALSE(sprite::stitch(
-        frames, dir.file("too_wide.png"), 1, 2, 5000, 10, 1.0f, 0.5f, 0.5f, true))  // 5000*2 > 8192
-        << "合并宽度超上限应该失败";
 }
 
 // ===========================================================================
@@ -1148,24 +1116,17 @@ TEST(ImageToolArgsTest, Validation)
         EXPECT_TRUE(has_text(
             ImageTool::image_stitch(json{{"out_path", out}, {"frames", json::array()}}.dump()),
             "frames 不能为空"));
-        // 帧项类型非法
+        // 帧项必须是路径字符串:数字、对象、空串都不收
         EXPECT_TRUE(has_text(
             ImageTool::image_stitch(json{{"out_path", out}, {"frames", json::array({123})}}.dump()),
-            "必须是图片路径字符串"));
-        // 矩形只给一部分
+            "必须是非空的图片路径字符串"));
         EXPECT_TRUE(has_text(
             ImageTool::image_stitch(
-                json{{"out_path", out}, {"frames", json::array({json{{"path", img}, {"x", 0}}})}}
-                    .dump()),
-            "四个整数同时给出"));
-        // 矩形越界
+                json{{"out_path", out}, {"frames", json::array({json{{"path", img}}})}}.dump()),
+            "必须是非空的图片路径字符串"));
         EXPECT_TRUE(has_text(
-            ImageTool::image_stitch(
-                json{{"out_path", out},
-                     {"frames",
-                      json::array({json{{"path", img}, {"x", 0}, {"y", 0}, {"w", 99}, {"h", 4}}})}}
-                    .dump()),
-            "矩形超出图片范围"));
+            ImageTool::image_stitch(json{{"out_path", out}, {"frames", json::array({""})}}.dump()),
+            "必须是非空的图片路径字符串"));
         // 3 通道帧被拒
         const std::string rgb3 = dir.file("rgb3.png");
         ASSERT_TRUE(make_solid(rgb3, 8, 8, 3, 10, 20, 30, 255));
@@ -1178,16 +1139,6 @@ TEST(ImageToolArgsTest, Validation)
                 {"out_path", out}, {"frames", json::array({img, img})}, {"rows", 1}, {"cols", 1}}
                                         .dump()),
             "网格放不下"));
-        // ratio 越界
-        EXPECT_TRUE(
-            has_text(ImageTool::image_stitch(json{
-                         {"out_path", out}, {"frames", json::array({img})}, {"fill_ratio", 1.5}}
-                                                 .dump()),
-                     "fill_ratio 必须在 0 到 1 之间"));
-        EXPECT_TRUE(has_text(
-            ImageTool::image_stitch(
-                json{{"out_path", out}, {"frames", json::array({img})}, {"pivot_y", -0.1}}.dump()),
-            "pivot_y 必须在 0 到 1 之间"));
         // auto_trim 类型
         EXPECT_TRUE(
             has_text(ImageTool::image_stitch(json{
@@ -1201,8 +1152,6 @@ TEST(ImageToolArgsTest, Validation)
             {"frames", json::array({img, img})},
             {"rows", 1},
             {"cols", 2},
-            {"frame_width", 8},
-            {"frame_height", 8},
         };
         const std::string ok = text_of(ImageTool::image_stitch(stitch_args.dump()));
         EXPECT_TRUE(starts_with(ok, "已拼接")) << ok;

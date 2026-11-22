@@ -137,19 +137,18 @@ const std::vector<std::shared_ptr<const ToolEntry>>& builtin_templates()
 
         out.push_back(make_entry(
             "image_stitch",
-            "把多张图片按网格拼成一张图集。所有帧共用同一个缩放系数,并按 pivot "
-            "锚点对齐,所以播动画时角色不会忽大忽小。所有帧都必须是 4 通道(带 alpha)。"
-            "out_path 必填",
-            R"({"type":"object","properties":{"frames":{"type":"array","description":"帧列表,按从左到右、从上到下依次摆放。每项是图片路径字符串;也可以是 {path,x,y,w,h} 对象,表示先从该图裁出这块矩形再拼","items":{}},"out_path":{"type":"string","description":"输出图集路径,必填"},"rows":{"type":"integer","description":"行数。省略则按帧数自动计算"},"cols":{"type":"integer","description":"列数。省略则按帧数自动计算"},"frame_width":{"type":"integer","description":"单帧格子宽度,省略则取所有帧里最大的宽度"},"frame_height":{"type":"integer","description":"单帧格子高度,省略则取所有帧里最大的高度"},"fill_ratio":{"type":"number","description":"每帧内容最多占格子的比例,0 到 1,默认 0.8"},"pivot_x":{"type":"number","description":"对齐锚点横向位置,0 到 1,默认 0.5 表示居中"},"pivot_y":{"type":"number","description":"对齐锚点纵向位置,0 到 1,默认 1.0 表示脚底;角色动画用 1.0,图标用 0.5"},"auto_trim":{"type":"boolean","description":"拼接前是否自动裁掉每帧四周空白,默认 true"}},"required":["frames","out_path"]})",
+            "把多张图片按网格拼成一张图集。格子尺寸取所有帧里最大的那个,每帧保持原尺寸居中摆放,"
+            "不缩放。所有帧都必须是 4 通道(带 alpha)。out_path 必填",
+            R"({"type":"object","properties":{"frames":{"type":"array","description":"帧列表,按从左到右、从上到下依次摆放。每项是一个图片路径字符串","items":{"type":"string"}},"out_path":{"type":"string","description":"输出图集路径,必填"},"rows":{"type":"integer","description":"行数。省略则按帧数自动计算"},"cols":{"type":"integer","description":"列数。省略则按帧数自动计算"},"auto_trim":{"type":"boolean","description":"拼接前是否自动裁掉每帧四周空白,默认 true"}},"required":["frames","out_path"]})",
             plain(ImageTool::image_stitch)));
 
         out.push_back(make_entry(
             "image_register_bounds",
             "帧对齐:修一张已经排成网格的精灵图。先按 alpha 把每帧的连通区域分割出来取包围盒,"
-            "再用视觉模型把属于同一帧的碎块合并,按包围盒裁掉多余空白、用统一的缩放系数按 pivot "
-            "锚点重拼,结果写回原图。"
+            "再用视觉模型把属于同一帧的碎块合并,按包围盒裁掉多余空白,最后按最大帧尺寸居中重拼,"
+            "结果写回原图。"
             "适合手绘或生图出来的图集里各帧大小不一、位置对不齐的情况。要求 4 通道(带 alpha)",
-            R"({"type":"object","properties":{"path":{"type":"string","description":"输入图集路径"},"out_path":{"type":"string","description":"输出路径。省略则覆盖 path"},"fill_ratio":{"type":"number","description":"每帧内容最多占格子的比例,0 到 1,默认 0.8"},"pivot_x":{"type":"number","description":"对齐锚点横向位置,0 到 1,默认 0.5 表示居中"},"pivot_y":{"type":"number","description":"对齐锚点纵向位置,0 到 1,默认 1.0 表示脚底;角色动画用 1.0,图标用 0.5"}},"required":["path"]})",
+            R"({"type":"object","properties":{"path":{"type":"string","description":"输入图集路径"},"out_path":{"type":"string","description":"输出路径。省略则覆盖 path"}},"required":["path"]})",
             ImageTool::image_register_bounds));
 
         // shell_tool() 是函数内静态实例,得现取,不能直接取成员函数指针

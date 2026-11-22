@@ -1,7 +1,6 @@
 #include "image/sprite.hpp"
 
 #include <algorithm>
-#include <cmath>
 #include <cstddef>
 #include <queue>
 #include <string>
@@ -98,12 +97,7 @@ int sort_frames(std::vector<Rect>& bounds)  // 返回cols
     int cols = 0;
     for (const auto& rect : vec)
     {
-        if (rect.y <= r)
-        {
-            res.push_back(rect);
-        }
-
-        else
+        if (rect.y > r)
         {
             std::sort(
                 res.begin(), res.end(), [](const Rect& a, const Rect& b) { return a.x < b.x; });
@@ -115,6 +109,7 @@ int sort_frames(std::vector<Rect>& bounds)  // 返回cols
             res.clear();
             r = rect.y + rect.h;
         }
+        res.push_back(rect);
     }
 
     if (!res.empty())
@@ -131,27 +126,13 @@ int sort_frames(std::vector<Rect>& bounds)  // 返回cols
 }
 
 bool register_bounds(const std::string& path,
-                     float fill_ratio,
-                     float pivot_x,
-                     float pivot_y,
                      std::function<void(const Image&, std::vector<Rect>&)> merge)
 {
     if (path.empty())
         return false;
-    if (!std::isfinite(fill_ratio) || fill_ratio < 0.0f || fill_ratio > 1.0f)
-        return false;
-    if (!std::isfinite(pivot_x) || pivot_x < 0.0f || pivot_x > 1.0f || !std::isfinite(pivot_y)
-        || pivot_y < 0.0f || pivot_y > 1.0f)
-    {
-        return false;
-    }
 
     Image src;
-    if (!src.load(path))
-        return false;
-
-    // 只接受 4 通道
-    if (!src.hasAlpha())
+    if (!src.load(path) || !src.hasAlpha())
         return false;
 
     // 包围盒
@@ -169,55 +150,14 @@ bool register_bounds(const std::string& path,
 
     const std::vector<Image> cropped = src.crop_by_rects(bounds);
 
-    int cell_w = 1;
-    int cell_h = 1;
-    for (const Rect& r : bounds)
-    {
-        cell_w = std::max(cell_w, r.w);
-        cell_h = std::max(cell_h, r.h);
-    }
-
-    return stitch(cropped, path, rows, cols, cell_w, cell_h, fill_ratio, pivot_x, pivot_y, false);
+    return stitch(cropped, path, rows, cols, false);
 }
 
-bool stitch(const std::vector<Image>& frames,
-            const std::string& path,
-            int rows,
-            int cols,
-            int frame_width,
-            int frame_height,
-            float fill_ratio,
-            float pivot_x,
-            float pivot_y,
-            bool auto_trim)
+bool stitch(
+    const std::vector<Image>& frames, const std::string& path, int rows, int cols, bool auto_trim)
 {
-    if (frames.empty() || rows <= 0 || cols <= 0 || frame_width <= 0 || frame_height <= 0)
-    {
+    if (frames.empty() || rows <= 0 || cols <= 0)
         return false;
-    }
-    if (!std::isfinite(fill_ratio) || fill_ratio < 0.0f || fill_ratio > 1.0f)
-        return false;
-    if (!std::isfinite(pivot_x) || pivot_x < 0.0f || pivot_x > 1.0f || !std::isfinite(pivot_y)
-        || pivot_y < 0.0f || pivot_y > 1.0f)
-    {
-        return false;
-    }
-
-    // 一帧最多占格子的多大比例(留白由 fill_ratio 决定)
-    const int box_w =
-        std::max(1, static_cast<int>(std::lround(frame_width * static_cast<double>(fill_ratio))));
-    const int box_h =
-        std::max(1, static_cast<int>(std::lround(frame_height * static_cast<double>(fill_ratio))));
-
-    const std::size_t merged_w =
-        static_cast<std::size_t>(cols) * static_cast<std::size_t>(frame_width);
-    const std::size_t merged_h =
-        static_cast<std::size_t>(rows) * static_cast<std::size_t>(frame_height);
-    if (merged_w > static_cast<std::size_t>(Image::MAX_IMAGE_DIMENSION)
-        || merged_h > static_cast<std::size_t>(Image::MAX_IMAGE_DIMENSION))
-    {
-        return false;  // 拼出来超出单图上限,提前拦住,别先分配再失败
-    }
 
     // 图集固定 4 通道,通道数不用再算
     constexpr std::size_t ch = 4;
@@ -252,49 +192,40 @@ bool stitch(const std::vector<Image>& frames,
     if (local.empty())
         return false;
 
-    // ---- 第二遍:全帧共用一个缩放系数 ----
-    // 按最大的那帧算。逐帧各自缩放的话,宽高比不同的帧会被额外缩小,播动画时会忽大忽小
-    int max_w = 1;
-    int max_h = 1;
+    // ---- 格子尺寸:取所有帧里最大的,帧原尺寸放进格子 ----
+    int cell_w = 1;
+    int cell_h = 1;
     for (const auto& f : local)
     {
-        max_w = std::max(max_w, f.width());
-        max_h = std::max(max_h, f.height());
+        cell_w = std::max(cell_w, f.width());
+        cell_h = std::max(cell_h, f.height());
     }
-    const double scale = std::min(static_cast<double>(box_w) / static_cast<double>(max_w),
-                                  static_cast<double>(box_h) / static_cast<double>(max_h));
+
+    const std::size_t merged_w = static_cast<std::size_t>(cols) * static_cast<std::size_t>(cell_w);
+    const std::size_t merged_h = static_cast<std::size_t>(rows) * static_cast<std::size_t>(cell_h);
+    if (merged_w > static_cast<std::size_t>(Image::MAX_IMAGE_DIMENSION)
+        || merged_h > static_cast<std::size_t>(Image::MAX_IMAGE_DIMENSION))
+    {
+        return false;  // 拼出来超出单图上限,提前拦住,别先分配再失败
+    }
 
     std::vector<unsigned char> merged(merged_w * merged_h * ch, 0);
 
-    // ---- 第三遍:缩放 + 按 pivot 对齐 ----
-    // pivot 是归一化坐标:(0.5,1.0) 是脚底中心,比包围盒居中稳 —— 包围盒会随动作伸缩
+    // ---- 第二遍:居中贴进各自的格子 ----
     for (std::size_t k = 0; k < local.size(); ++k)
     {
-        Image& frame = local[k];
-
-        int fw = static_cast<int>(std::lround(static_cast<double>(frame.width()) * scale));
-        int fh = static_cast<int>(std::lround(static_cast<double>(frame.height()) * scale));
-        fw = std::max(1, std::min(fw, box_w));  // 浮点误差兜底
-        fh = std::max(1, std::min(fh, box_h));
-        if (!frame.resize(fw, fh))
-            continue;
-
-        const std::size_t i = slots[k];
-        const int cell_x = static_cast<int>(i % static_cast<std::size_t>(cols)) * frame_width;
-        const int cell_y = static_cast<int>(i / static_cast<std::size_t>(cols)) * frame_height;
-
-        const int begin_x =
-            cell_x
-            + static_cast<int>(
-                std::lround(static_cast<double>(pivot_x) * static_cast<double>(frame_width - fw)));
-        const int begin_y =
-            cell_y
-            + static_cast<int>(
-                std::lround(static_cast<double>(pivot_y) * static_cast<double>(frame_height - fh)));
-
+        const Image& frame = local[k];
+        const int fw = frame.width();
+        const int fh = frame.height();
         const unsigned char* src = frame.data();
         if (!src)
             continue;
+
+        const std::size_t i = slots[k];
+        const int cell_x = static_cast<int>(i % static_cast<std::size_t>(cols)) * cell_w;
+        const int cell_y = static_cast<int>(i / static_cast<std::size_t>(cols)) * cell_h;
+        const int begin_x = cell_x + (cell_w - fw) / 2;
+        const int begin_y = cell_y + (cell_h - fh) / 2;
 
         for (int y = 0; y < fh; ++y)
         {

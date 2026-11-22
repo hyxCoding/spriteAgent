@@ -41,14 +41,14 @@ ToolResult image_resize(const std::string& argument);
 // {"path","out_path"?} -> 按 alpha 裁掉四周透明空白
 ToolResult image_trim(const std::string& argument);
 
-// {"frames":[...],"out_path"} + 可选 rows/cols/frame_width/frame_height/
-// fill_ratio/pivot_x/pivot_y/auto_trim -> 按网格拼成一张图集。
-// frames 每项是图片路径,或 {path,x,y,w,h} 表示先从该图裁出这块矩形;必须都是 4 通道。
+// {"frames":[...],"out_path"} + 可选 rows/cols/auto_trim -> 按网格拼成一张图集。
+// 格子尺寸取所有帧里最大的,帧保持原尺寸居中摆放。
+// frames 每项是一个图片路径;必须都是 4 通道。
 ToolResult image_stitch(const std::string& argument);
 
-// {"path","out_path"?} + 可选 fill_ratio/pivot_x/pivot_y
+// {"path","out_path"?}
 // -> 帧对齐:按 alpha 分割出包围盒,再由视觉模型把属于同一帧的碎块合并,
-//    裁掉多余空白后按统一缩放系数重拼,写回 path。要求 4 通道。
+//    裁掉多余空白后按最大帧尺寸重拼,写回 path。要求 4 通道。
 // 视觉模型没配或调用失败时跳过合并,直接按分割结果拼
 ToolResult image_register_bounds(const std::string& argument, const ToolContext& ctx);
 
