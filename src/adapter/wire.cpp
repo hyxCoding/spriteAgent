@@ -1,11 +1,11 @@
 #include "adapter/wire.hpp"
 
-#include <iostream>
 #include <optional>
 #include <utility>
 
 #include "common/http_client.hpp"
 #include "common/json_util.hpp"
+#include "common/log.hpp"
 #include "common/str_util.hpp"
 #include "common/text.hpp"
 
@@ -127,22 +127,22 @@ Result<json> Wire::post_json(const std::string& suffix, const json& body) const
 
     if (!hres.ok)
     {
-        std::cerr << "[请求失败] " << hres.error << " (curl=" << hres.curl_code
-                  << ") 耗时=" << hres.cost_ms << "ms"
-                  << " 首字节=" << hres.first_byte_ms << "ms"
-                  << " 已收=" << hres.body.size() << "B"
-                  << " 读超时=" << m_info.read_timeout_sec * 1000 << "ms"
-                  << " 请求体=" << hreq.body.size() << "B"
-                  << " 模型=" << m_cfg.model << "\n";
+        logging::error("[请求失败] " + hres.error + " (curl=" + std::to_string(hres.curl_code)
+                       + ") 耗时=" + std::to_string(hres.cost_ms) + "ms"
+                       + " 首字节=" + std::to_string(hres.first_byte_ms) + "ms"
+                       + " 已收=" + std::to_string(hres.body.size()) + "B" + " 读超时="
+                       + std::to_string(m_info.read_timeout_sec * 1000) + "ms" + " 请求体="
+                       + std::to_string(hreq.body.size()) + "B" + " 模型=" + m_cfg.model);
         return make_error<json>(Err::Transport, hres.error);
     }
 
     if (hres.status != 200)
     {
-        std::cerr << "[HTTP " << hres.status << "] 耗时=" << hres.cost_ms
-                  << "ms 首字节=" << hres.first_byte_ms << "ms 已收=" << hres.body.size()
-                  << "B 请求体=" << hreq.body.size() << "B 模型=" << m_cfg.model << " " << hres.body
-                  << "\n";
+        logging::error(
+            "[HTTP " + std::to_string(hres.status) + "] 耗时=" + std::to_string(hres.cost_ms)
+            + "ms 首字节=" + std::to_string(hres.first_byte_ms) + "ms 已收="
+            + std::to_string(hres.body.size()) + "B 请求体=" + std::to_string(hreq.body.size())
+            + "B 模型=" + m_cfg.model + " " + hres.body);
         return make_error<json>(classify(hres.status),
                                 text::clip_mark(hres.body, 2000, "...(已截断)"));
     }
@@ -151,14 +151,14 @@ Result<json> Wire::post_json(const std::string& suffix, const json& body) const
     json resp = json::parse(hres.body, nullptr, false);
     if (resp.is_discarded() || !resp.is_object())
     {
-        std::cerr << "[JSON 解析失败] " << hres.body << "\n";
+        logging::error("[JSON 解析失败] " + hres.body);
         return make_error<json>(Err::BadResponse, text::clip_mark(hres.body, 2000, "...(已截断)"));
     }
 
     // 200 里带 error 体的情况不少见(有些网关这么干)，探一下
     if (auto err_field = probe(resp, m_info.error_path))
     {
-        std::cerr << "[接口返回错误] " << err_field->dump() << "\n";
+        logging::error("[接口返回错误] " + err_field->dump());
         return make_error<json>(Err::BadResponse,
                                 err_field->is_string() ? err_field->get<std::string>()
                                                        : err_field->dump());
@@ -185,23 +185,23 @@ Result<bool> Wire::post_stream(const std::string& suffix,
 
     if (!hres.ok)
     {
-        std::cerr << "[流式请求失败] " << hres.error << " (curl=" << hres.curl_code
-                  << ") 耗时=" << hres.cost_ms << "ms"
-                  << " 首字节=" << hres.first_byte_ms << "ms"
-                  << " 已收=" << hres.body.size() << "B"
-                  << " 读超时=" << m_info.stream_read_timeout_sec * 1000 << "ms"
-                  << " 请求体=" << hreq.body.size() << "B"
-                  << " 模型=" << m_cfg.model << "\n";
+        logging::error("[流式请求失败] " + hres.error + " (curl=" + std::to_string(hres.curl_code)
+                       + ") 耗时=" + std::to_string(hres.cost_ms) + "ms"
+                       + " 首字节=" + std::to_string(hres.first_byte_ms) + "ms"
+                       + " 已收=" + std::to_string(hres.body.size()) + "B" + " 读超时="
+                       + std::to_string(m_info.stream_read_timeout_sec * 1000) + "ms" + " 请求体="
+                       + std::to_string(hreq.body.size()) + "B" + " 模型=" + m_cfg.model);
         return make_error<bool>(Err::Transport, hres.error);
     }
 
     // 错误响应不是 SSE,是普通 JSON 或 HTML 错误页。传输层留的前 4KB 就是它,按普通请求报错
     if (hres.status != 200)
     {
-        std::cerr << "[HTTP " << hres.status << "] 耗时=" << hres.cost_ms
-                  << "ms 首字节=" << hres.first_byte_ms << "ms 已收=" << hres.body.size()
-                  << "B 请求体=" << hreq.body.size() << "B 模型=" << m_cfg.model << " " << hres.body
-                  << "\n";
+        logging::error(
+            "[HTTP " + std::to_string(hres.status) + "] 耗时=" + std::to_string(hres.cost_ms)
+            + "ms 首字节=" + std::to_string(hres.first_byte_ms) + "ms 已收="
+            + std::to_string(hres.body.size()) + "B 请求体=" + std::to_string(hreq.body.size())
+            + "B 模型=" + m_cfg.model + " " + hres.body);
         return make_error<bool>(classify(hres.status),
                                 text::clip_mark(hres.body, 2000, "...(已截断)"));
     }
@@ -225,15 +225,15 @@ Result<std::string> Wire::get_bytes(const std::string& url) const
     http::Response hres = http::get(hreq);
     if (!hres.ok)
     {
-        std::cerr << "[图片下载失败] " << hres.error << " (curl=" << hres.curl_code
-                  << ") 耗时=" << hres.cost_ms << "ms 已收=" << hres.body.size() << "B"
-                  << " 地址=" << hreq.url << "\n";
+        logging::error("[图片下载失败] " + hres.error + " (curl=" + std::to_string(hres.curl_code)
+                       + ") 耗时=" + std::to_string(hres.cost_ms)
+                       + "ms 已收=" + std::to_string(hres.body.size()) + "B 地址=" + hreq.url);
         return make_error<std::string>(Err::Transport, hres.error);
     }
 
     if (hres.status != 200)
     {
-        std::cerr << "[图片下载 HTTP " << hres.status << "] 地址=" << hreq.url << "\n";
+        logging::error("[图片下载 HTTP " + std::to_string(hres.status) + "] 地址=" + hreq.url);
         // 错误体多半是一大段 HTML，截断后再往上传
         return make_error<std::string>(classify(hres.status),
                                        text::clip_mark(hres.body, 500, "...(已截断)"));

@@ -1,4 +1,4 @@
-#include "command/command.hpp"
+#include "cli/command.hpp"
 
 #include <functional>
 #include <iostream>

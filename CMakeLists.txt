@@ -44,13 +44,13 @@ add_library(spriteAgent_core STATIC
     # 无业务语义的公共设施:返回值、编码、文本、文件、base64、HTTP。
     # 工具层 / MCP 层 / 适配层都只往下依赖它,不互相依赖
     src/common/encoding.cpp
+    src/common/log.cpp
     src/common/text.cpp
     src/common/file_io.cpp
     src/common/base64.cpp
     src/common/image_format.cpp
     src/common/http_client.cpp
     # ---------- 领域层 ----------
-    src/command/command.cpp
     src/image/image.cpp
     src/image/sprite.cpp
     src/message/message.cpp
@@ -78,12 +78,22 @@ add_library(spriteAgent_core STATIC
     src/mcp/mcp_registry.cpp
 )
 
-# ========== 可执行文件 ==========
-add_executable(spriteAgent
-    src/main.cpp
+# ========== CLI 层 ==========
+# 进程边界上的东西都归这里:argv、配置文件读取、控制台 IO、斜杠命令、日志落盘。
+# 依赖方向单向:cli -> core。core 不链接 cli,所以核心层反向 include "cli/..." 会直接链接失败,
+# 比靠代码约定 grep 更硬。
+add_library(spriteAgent_cli STATIC
+    src/cli/command.cpp
 )
 
-target_link_libraries(spriteAgent PRIVATE spriteAgent_core)
+target_link_libraries(spriteAgent_cli PUBLIC spriteAgent_core)
+
+# ========== 可执行文件 ==========
+add_executable(spriteAgent
+    src/cli/main.cpp
+)
+
+target_link_libraries(spriteAgent PRIVATE spriteAgent_cli)
 
 # ========== 第三方库 ==========
 # 依赖挂在 spriteAgent_core 上(见 ThirdParty.cmake),链接它的目标自动继承
@@ -109,6 +119,7 @@ target_include_directories(spriteAgent_core PRIVATE
 # 两个目标都按项目警告级别编。可执行文件别漏掉,否则 main.cpp 是裸编的,
 # 库里 0 warning、main 里攒一堆没人管
 target_compile_options(spriteAgent_core PRIVATE ${PROJECT_WARNINGS})
+target_compile_options(spriteAgent_cli  PRIVATE ${PROJECT_WARNINGS})
 target_compile_options(spriteAgent      PRIVATE ${PROJECT_WARNINGS})
 
 # ========== 测试 ==========

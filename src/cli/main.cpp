@@ -3,8 +3,9 @@
 #include <iostream>
 
 #include "agent.hpp"
-#include "command/command.hpp"
+#include "cli/command.hpp"
 #include "common/encoding.hpp"
+#include "common/log.hpp"
 #include "common/str_util.hpp"
 #include "json.hpp"
 #include "llm_client.hpp"
@@ -13,6 +14,10 @@
 int main()
 {
     encoding::setup_console();  // 控制台输入/输出代码页统一成 UTF-8
+
+    // 核心层的诊断统一走 sink。这里接到 stderr,和改造前逐条 std::cerr 的输出一致:
+    // 消息自带 [标签],sink 只负责补换行
+    logging::set_sink([](logging::Level, const std::string& msg) { std::cerr << msg << "\n"; });
 
     Agent agent;
 

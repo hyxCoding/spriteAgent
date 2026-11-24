@@ -1,10 +1,10 @@
 #include "tools/tools.hpp"
 
-#include <iostream>
 #include <json.hpp>
 #include <memory>
 #include <utility>
 
+#include "common/log.hpp"
 #include "tools/calculator.hpp"
 #include "tools/image_tool.hpp"
 #include "tools/io_tools.hpp"
@@ -64,7 +64,7 @@ nlohmann::json make_schema(const char* text)
     {
         // 注册项是写死在源码里的常量,写错属于编码失误。这里不抛(项目不抛异常),
         // 但要让它出声 —— 静默退化成"无参数工具"比直接崩更难查
-        std::cerr << "[工具注册] schema 不是合法的 JSON 对象,已退化为无参数: " << text << "\n";
+        logging::warn("[工具注册] schema 不是合法的 JSON 对象,已退化为无参数: " + text);
     }
 
     return normalize_schema(std::move(value));
@@ -194,7 +194,7 @@ void Tools::add(std::shared_ptr<const ToolEntry> entry)
 {
     if (!entry || entry->name.empty())
     {
-        std::cerr << "[工具注册] 工具定义为空或没有名字,已跳过\n";
+        logging::warn("[工具注册] 工具定义为空或没有名字,已跳过");
         return;
     }
 
@@ -203,7 +203,7 @@ void Tools::add(std::shared_ptr<const ToolEntry> entry)
     const auto inserted = m_tools.emplace(name, std::move(entry)).second;
     if (!inserted)
     {
-        std::cerr << "[工具注册] 工具名重复,已保留先注册的那份: " << name << "\n";
+        logging::warn("[工具注册] 工具名重复,已保留先注册的那份: " + name);
     }
 }
 
