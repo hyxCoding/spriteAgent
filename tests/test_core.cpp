@@ -24,9 +24,11 @@
 #include <string>
 #include <vector>
 
+#include "cli/config.hpp"
 #include "common/encoding.hpp"
 #include "image/image.hpp"
 #include "image/sprite.hpp"
+#include "mcp/mcp_types.hpp"
 #include "message/message.hpp"
 #include "tools/image_tool.hpp"
 #include "tools/io_tools.hpp"
@@ -404,32 +406,98 @@ TEST(MessageTest, LoadFailures)
     EXPECT_FALSE(msg::load_conversation_history(all_bad).has_value());
 }
 
-TEST(MessageTest, SystemPromptFile)
+// ===========================================================================
+// cli::AppConfig 的纯函数解析(不碰文件)
+// ===========================================================================
+
+TEST(ConfigTest, ParseLlm)
 {
-    TempDir dir;
+    // 正常:2 条 client,chat 指第 2 条,image_gen 指第 1 条
+    {
+        cli::AppConfig cfg;
+        cli::ConfigReport report;
+        const json j = json::parse(
+            R"({"chat":2,"image_gen":1,"models":[
+                   {"base_url":"http://a","model":"m1"},
+                   {"base_url":"http://b","model":"m2"}]})",
+            nullptr,
+            false);
+        cli::parse_llm_config(j, cfg, report);
 
-    const std::string good = dir.file("system_prompt.json");
-    ASSERT_TRUE(write_file_raw(good, R"({"system_prompt":"你是精灵图助手"})"));
+        EXPECT_TRUE(report.ok);
+        ASSERT_EQ(cfg.models.size(), 2u);
+        EXPECT_EQ(cfg.models[1].model, "m2");
+        EXPECT_EQ(cfg.chat, 1);
+        EXPECT_EQ(cfg.image_gen, 0);
+        EXPECT_EQ(cfg.vision, -1);  // 没写 = 跟随 chat
+        EXPECT_EQ(cfg.subagent, -1);
+    }
 
-    const auto m = msg::get_system_prompt(good);
-    ASSERT_TRUE(m.has_value());
-    EXPECT_EQ(m->role, Role::System);
-    EXPECT_EQ(m->text, "你是精灵图助手");
+    // chat 越界:致命,没有当前客户端什么都跑不了
+    {
+        cli::AppConfig cfg;
+        cli::ConfigReport report;
+        const json j = json::parse(R"({"chat":5,"models":[{"model":"m1"}]})", nullptr, false);
+        cli::parse_llm_config(j, cfg, report);
 
-    // 文件不存在 / 不是对象 / 缺字段 / 空串,一律 nullopt
-    EXPECT_FALSE(msg::get_system_prompt(dir.file("nope.json")).has_value());
+        EXPECT_FALSE(report.ok);
+        EXPECT_FALSE(report.error.empty());
+    }
 
-    const std::string arr = dir.file("arr.json");
-    ASSERT_TRUE(write_file_raw(arr, "[]"));
-    EXPECT_FALSE(msg::get_system_prompt(arr).has_value());
+    // vision 越界:只警告,退回跟随 chat
+    {
+        cli::AppConfig cfg;
+        cli::ConfigReport report;
+        const json j = json::parse(R"({"vision":9,"models":[{"model":"m1"}]})", nullptr, false);
+        cli::parse_llm_config(j, cfg, report);
 
-    const std::string missing = dir.file("missing.json");
-    ASSERT_TRUE(write_file_raw(missing, R"({"other":"x"})"));
-    EXPECT_FALSE(msg::get_system_prompt(missing).has_value());
+        EXPECT_TRUE(report.ok);
+        EXPECT_EQ(cfg.vision, -1);
+        EXPECT_EQ(report.warnings.size(), 1u);
+    }
 
-    const std::string blank = dir.file("blank.json");
-    ASSERT_TRUE(write_file_raw(blank, R"({"system_prompt":""})"));
-    EXPECT_FALSE(msg::get_system_prompt(blank).has_value());
+    // 缺 configs / 空数组 / 全是非对象,都是致命错误
+    const char* bad[] = {R"({})", R"({"models":[]})", R"({"models":[1,"x"]})"};
+    for (const char* text : bad)
+    {
+        cli::AppConfig cfg;
+        cli::ConfigReport report;
+        cli::parse_llm_config(json::parse(text, nullptr, false), cfg, report);
+        EXPECT_FALSE(report.ok) << text;
+    }
+}
+
+TEST(ConfigTest, ParseMcp)
+{
+    // 一条合法 http,其余三条各因不同原因被跳过
+    {
+        std::vector<mcp::ServerConfig> out;
+        std::vector<std::string> warnings;
+        const json j = json::parse(
+            R"({"servers":{
+                   "ok":{"type":"http","url":"http://x","timeout_ms":1000},
+                   "bad_type":{"type":"grpc","url":"http://y"},
+                   "no_url":{"type":"http"},
+                   "pipe":{"type":"stdio","command":"x"}}})",
+            nullptr,
+            false);
+        cli::parse_mcp_servers(j, out, warnings);
+
+        ASSERT_EQ(out.size(), 1u);
+        EXPECT_EQ(out[0].name, "ok");
+        EXPECT_EQ(out[0].url, "http://x");
+        EXPECT_EQ(out[0].timeout_ms, 1000);
+        EXPECT_EQ(warnings.size(), 3u);
+    }
+
+    // 没有 servers = 没配 MCP,正常状态
+    {
+        std::vector<mcp::ServerConfig> out;
+        std::vector<std::string> warnings;
+        cli::parse_mcp_servers(json::parse(R"({})", nullptr, false), out, warnings);
+        EXPECT_TRUE(out.empty());
+        EXPECT_TRUE(warnings.empty());
+    }
 }
 
 // ===========================================================================

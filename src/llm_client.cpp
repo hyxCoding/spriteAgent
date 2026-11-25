@@ -38,7 +38,7 @@ Result<adapter::ChatResponse> LLMClient::chat(const adapter::ChatRequest& req)
 
     // 上下文快到上限时置位，下一轮开头 Agent 会压缩
     const std::size_t total = res.value.usage.valid ? res.value.usage.total : rough_tokens(req);
-    if (total > static_cast<std::size_t>(config.compaction_threshold * config.context_length))
+    if (total > static_cast<std::size_t>(config.compact_ratio * config.context))
         needCompaction = true;
 
     return res;

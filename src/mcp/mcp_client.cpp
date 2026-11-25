@@ -243,7 +243,7 @@ Result<std::string> McpClient::call_tool(const std::string& name, const std::str
     auto res = rpc("tools/call", params, m_cfg.timeout_ms);
     if (!res)
     {
-        // 传输层挂了就别让上层继续用这个连接,标 Failed 等 /mcp reload
+        // 传输层挂了就别让上层继续用这个连接,标 Failed 等 /mcp enable
         if (res.err == Err::Transport)
             fail(res.detail);
 

@@ -40,57 +40,58 @@ ctest --preset debug
 
 | 文件 | 必需 | 内容 |
 | --- | --- | --- |
-| `config.json` | 是 | 模型列表与启用项 |
-| `system_prompt.json` | 是 | 主代理系统提示词 |
-| `subagent_system_prompt.json` | 否 | 子代理系统提示词 |
-| `mcp.json` | 否 | MCP server 列表,不存在即不启用 |
+| `config.json` | 是 | 模型列表与 MCP server。系统提示词硬编码在 `include/cli/prompts.hpp` |
 
 ### config.json
 
 ```json
 {
-  "use": 1,
-  "configs": [
-    {
-      "base_url": "https://api.example.com/v1",
-      "model": "deepseek-ai/DeepSeek-V3",
-      "api_key": "sk-xxx",
-      "protocol": "OpenAI",
-      "context_length": 128,
-      "compaction_threshold": 0.9,
-      "image_gen_return_kind": "base64"
-    }
-  ]
-}
-```
-
-- `use` 指定启用第几条(从 1 开始),运行期用 `/switch_model` 切换。
-- `context_length` 单位是 **K**,`128` 表示 128×1024 token。
-- `protocol`:`OpenAI` / `Anthropic` / `Gemini`,大小写不敏感,空串按 OpenAI。
-- `image_gen_return_kind`:`base64` 或 `url`,写错在发请求前报错。
-- 其余字段(temperature、max_tokens、top_p、seed……)整份原样并进请求体;
-  与代码生成的字段重名会直接报错,不静默覆盖。
-
-`system_prompt.json` 形如 `{"system_prompt": "多行文本"}`。
-
-### mcp.json
-
-```json
-{
-  "mcpServers": {
-    "fs": {
-      "type": "http",
-      "url": "http://127.0.0.1:8000/mcp",
-      "headers": { "Authorization": "Bearer xxx" },
-      "enabled": true,
-      "timeout_ms": 60000
+  "llm": {
+    "chat": 1,
+    "models": [
+      {
+        "base_url": "https://api.example.com/v1",
+        "model": "deepseek-ai/DeepSeek-V3",
+        "api_key": "sk-xxx",
+        "protocol": "OpenAI",
+        "context": 131072,
+        "compact_ratio": 0.9,
+        "image_return": "base64"
+      }
+    ]
+  },
+  "mcp": {
+    "servers": {
+      "fs": {
+        "type": "http",
+        "url": "http://127.0.0.1:8000/mcp",
+        "headers": { "Authorization": "Bearer xxx" },
+        "enabled": true,
+        "timeout_ms": 60000
+      }
     }
   }
 }
 ```
 
+- `llm` 段必需;`mcp` 段可省,省了就是不启用 MCP。
+- `chat` 指定主对话用第几条(从 1 开始),运行期用 `/switch_model` 切换。
+- `vision` / `image_gen` / `subagent` 同理,不写就跟随 `chat`。
+  **生图必须显式写 `image_gen`**,否则会用对话模型去生图。
+- `context` 单位是 token(默认 131072),`compact_ratio` 是压缩触发比例。
+- `protocol`:`OpenAI` / `Anthropic` / `Gemini`,大小写不敏感,空串按 OpenAI。
+- `image_return`:`base64` 或 `url`,写错在发请求前报错。
+- 其余字段(temperature、max_tokens、top_p、seed……)整份原样并进请求体;
+  与代码生成的字段重名会直接报错,不静默覆盖。
+
+### mcp
+
 `type` 目前只实现 `http`(Streamable HTTP);`stdio` 的字段已能解析,传输尚未接入。
 工具以 `mcp__<server>__<tool>` 的名字注册给模型。
+
+### 系统提示词
+
+硬编码在 `include/cli/prompts.hpp`(`kSystem` / `kSubagent`),改它要重新编译。
 
 ## 命令
 

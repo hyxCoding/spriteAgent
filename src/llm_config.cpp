@@ -18,9 +18,9 @@ LLMConfig LLMConfig::from_json(const nlohmann::json& j)
     take("model", cfg.model);
     take("api_key", cfg.api_key);
     take("protocol", cfg.protocol);
-    take("context_length", cfg.context_length);
-    take("compaction_threshold", cfg.compaction_threshold);
-    take("image_gen_return_kind", cfg.image_gen_return_kind);
+    take("context", cfg.context);
+    take("compact_ratio", cfg.compact_ratio);
+    take("image_return", cfg.image_return);
     take("stream", cfg.stream);
 
     return cfg;

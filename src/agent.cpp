@@ -1,10 +1,8 @@
 #include "agent.hpp"
 
-#include <fstream>
 #include <utility>
 
 #include "adapter/llm_types.hpp"
-#include "common/encoding.hpp"
 #include "common/json_util.hpp"
 #include "common/text.hpp"
 #include "mcp/mcp_registry.hpp"
@@ -21,6 +19,9 @@ namespace
 constexpr int kMaxSubagentDepth = 1;
 
 }  // namespace
+
+std::string Agent::s_system_prompt;
+std::string Agent::s_subagent_system_prompt;
 
 // 压缩上下文:system 原样保留,中间一段交给当前模型压成摘要。按顺序命中即止:
 //   1) 轮次超过 kKeepRounds   -> 保留最近几轮 user 起的原文,压缩更早的;
@@ -185,11 +186,9 @@ void Agent::compact_context(std::vector<msg::Message>& msgs)
 
 Agent::Agent(bool is_subagent)
 {
-    // 子代理和主代理只差三个值
+    // 子代理和主代理只差两个值
     m_isSubagent = is_subagent;
     m_max_turns = is_subagent ? 20 : 200;
-    m_system_prompt =
-        msg::get_system_prompt(is_subagent ? "subagent_system_prompt.json" : "system_prompt.json");
 
     // 工具表按受众建好:子代理那份天然不含 spawn_subagent
     refresh_tools();
@@ -208,30 +207,6 @@ bool Agent::switch_client(int index)
         return true;
     }
     return false;
-}
-
-// 从 json 文件加载 LLM 配置:configs 逐条建成 LLMClient,use 指定启用第几条(从 1 开始)。
-// 只做取值,不做字段校验;配置写错了就让它请求失败暴露出来。
-bool Agent::load_config(const std::string& path)
-{
-    std::ifstream f(encoding::to_path(path));
-    if (!f.is_open())
-        return false;
-
-    json j = json::parse(f, nullptr, false);
-    if (j.is_discarded())
-        return false;
-
-    m_clients.clear();
-    for (const auto& c : j["configs"])
-    {
-        LLMClient client;
-        client.config = LLMConfig::from_json(c);
-        m_clients.push_back(std::move(client));
-    }
-
-    // use 从 1 开始,没写就用第 1 条;越界由 switch_client 返回 false
-    return switch_client(j.value("use", 1) - 1);
 }
 
 void Agent::refresh_tools()
@@ -294,6 +269,10 @@ ToolResult Agent::run_subagent(const std::string& argument, ToolContext& ctx)
         return tool_fail("子代理不能再启动子代理(当前嵌套深度 " + std::to_string(ctx.depth) + ")");
     }
 
+    // 子代理的提示词是静态的。没配就别开子代理,让它跑到一半才报错更难查
+    if (s_subagent_system_prompt.empty())
+        return tool_fail("没有配置子代理的系统提示词");
+
     Agent sub(/*is_subagent=*/true);
     sub.add_client(ctx.subagent_client);
     sub.set_tool_depth(ctx.depth + 1);
@@ -333,12 +312,12 @@ std::string Agent::run(const std::string& user_input)
     if (m_clients.empty())
         return "当前无可用代理";
 
-    // 系统提示词统一从 message 模块取,只在开头插一次
+    // 系统提示词是静态的,只在开头插一次
     if (m_msgs.empty() || m_msgs.front().role != Role::System)
     {
-        if (!m_system_prompt)
-            return "读取系统提示词失败";
-        m_msgs.insert(m_msgs.begin(), *m_system_prompt);
+        if (s_system_prompt.empty())
+            return "未配置系统提示词";
+        m_msgs.insert(m_msgs.begin(), msg::make_text_message(Role::System, s_system_prompt));
     }
 
     // 用户这句话先进上下文,再开始跑
@@ -418,8 +397,8 @@ bool Agent::load_context(const std::string& path)
 
     std::vector<msg::Message> msgs;
     msgs.reserve(loaded->size() + 1);
-    if (m_system_prompt)
-        msgs.push_back(*m_system_prompt);
+    if (!s_system_prompt.empty())
+        msgs.push_back(msg::make_text_message(Role::System, s_system_prompt));
     for (auto& m : *loaded)
     {
         if (m.role == Role::System)

@@ -1,18 +1,13 @@
 #include "mcp/mcp_registry.hpp"
 
 #include <cstdio>
-#include <fstream>
-#include <iterator>
 #include <utility>
 
-#include "common/json_util.hpp"
 #include "mcp/mcp_client.hpp"
 #include "mcp/transport_http.hpp"
 
 namespace mcp
 {
-
-using nlohmann::json;
 
 namespace
 {
@@ -74,125 +69,21 @@ McpRegistry& McpRegistry::instance()
 // 定义在这里,Entry 里的 unique_ptr<McpClient> 才能见到完整类型
 McpRegistry::~McpRegistry() = default;
 
-bool McpRegistry::load(const std::string& path)
+void McpRegistry::set_servers(std::vector<ServerConfig> servers)
 {
-    m_path = path;
-    m_load_error.clear();
-    m_warnings.clear();
-
     close_all();
     m_servers.clear();
     m_snapshot.clear();
     m_index.clear();
     ++m_revision;  // 配置换了,快照必须重建
 
-    std::ifstream ifs(path, std::ios::binary);
-    if (!ifs)
-        return true;  // 没有 mcp.json 是正常状态,不是错误
-
-    const std::string text((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
-    ifs.close();
-
-    const json root = json::parse(text, nullptr, false);
-    if (root.is_discarded() || !root.is_object())
+    for (auto& cfg : servers)
     {
-        m_load_error = "MCP 配置不是合法的 JSON 对象: " + path;
-        return false;
-    }
-
-    const auto servers = root.find("mcpServers");
-    if (servers == root.end() || !servers->is_object())
-        return true;
-
-    for (const auto& item : servers->items())
-    {
-        const std::string name = item.key();
-        const json& c = item.value();
-
-        if (!c.is_object())
-        {
-            m_warnings.push_back(name + ": 配置不是 JSON 对象,已跳过");
-            continue;
-        }
-
-        ServerConfig cfg;
-        cfg.name = name;
-
-        // 配置是手写的,类型写错不能让它抛出去 —— 一律用不抛的取值工具
-        std::string type = "http";
-        json_util::get_str_opt(c, "type", type);
-
-        if (type == "http")
-            cfg.kind = TransportKind::Http;
-        else if (type == "stdio")
-            cfg.kind = TransportKind::Stdio;
-        else
-        {
-            m_warnings.push_back(name + ": 未知的 type " + type + ",已跳过");
-            continue;
-        }
-
-        json_util::get_str_opt(c, "url", cfg.url);
-        json_util::get_bool_opt(c, "enabled", true, cfg.enabled);
-        json_util::get_int_opt(c, "timeout_ms", cfg.timeout_ms);
-        if (cfg.timeout_ms <= 0)
-            cfg.timeout_ms = 60000;
-
-        if (c.contains("headers") && c["headers"].is_object())
-        {
-            for (const auto& h : c["headers"].items())
-            {
-                if (h.value().is_string())
-                    cfg.headers.emplace_back(h.key(), h.value().get<std::string>());
-            }
-        }
-
-        // stdio 的字段先读进来。等 transport_stdio 接上时,配置格式不用再动
-        json_util::get_str_opt(c, "command", cfg.command);
-        if (c.contains("args") && c["args"].is_array())
-        {
-            for (const auto& a : c["args"])
-            {
-                if (a.is_string())
-                    cfg.args.push_back(a.get<std::string>());
-            }
-        }
-        if (c.contains("env") && c["env"].is_object())
-        {
-            for (const auto& e : c["env"].items())
-            {
-                if (e.value().is_string())
-                    cfg.env.emplace_back(e.key(), e.value().get<std::string>());
-            }
-        }
-
-        if (cfg.kind == TransportKind::Stdio)
-        {
-            m_warnings.push_back(name + ": 本期只支持 http 传输,stdio 配置已跳过");
-            continue;
-        }
-        if (cfg.url.empty())
-        {
-            m_warnings.push_back(name + ": 缺少 url,已跳过");
-            continue;
-        }
-
         Entry e;
-        e.cfg = cfg;
-        e.client = std::make_unique<McpClient>(cfg, std::make_unique<HttpTransport>(cfg));
+        e.cfg = std::move(cfg);
+        e.client = std::make_unique<McpClient>(e.cfg, std::make_unique<HttpTransport>(e.cfg));
         m_servers.push_back(std::move(e));
     }
-    return true;
-}
-
-bool McpRegistry::reload()
-{
-    if (m_path.empty())
-    {
-        m_load_error = "还没有加载过 MCP 配置,没有可重载的文件";
-        return false;
-    }
-    return load(m_path);
 }
 
 bool McpRegistry::enable(const std::string& name)
@@ -262,7 +153,7 @@ void McpRegistry::rebuild_entries()
         e->description = t.description;
         e->parameters = t.parameters;
 
-        // 只捕获注册名,不捕获 client:server 停用 / reload 后 call() 查不到这个名字,
+        // 只捕获注册名,不捕获 client:server 停用后 call() 查不到这个名字,
         // 自然返回失败。捕获 client 指针会绕过这层判断,打到已脱管的连接上
         const std::string registered = t.name;
         e->fn = [registered](const std::string& args, ToolContext&)
@@ -356,7 +247,7 @@ void McpRegistry::rebuild_snapshot()
             continue;
 
         // Failed 不自动重试:自动重连会在每轮引入不可控延迟,而且用户看不见。
-        // 要恢复就 /mcp enable 或 /mcp reload
+        // 要恢复就 /mcp enable
         if (e.client->state() == ConnState::Failed)
             continue;
 

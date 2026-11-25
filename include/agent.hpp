@@ -7,6 +7,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "llm_client.hpp"
@@ -37,7 +38,25 @@ class Agent
         m_max_turns = turns;
     }
 
+    // 系统提示词全进程一份,静态存。main 里直接 Agent::set_system_prompt(...)
+    static void set_system_prompt(std::string text)
+    {
+        s_system_prompt = std::move(text);
+    }
+
+    static void set_subagent_system_prompt(std::string text)
+    {
+        s_subagent_system_prompt = std::move(text);
+    }
+
     void add_client(const LLMClient& client);
+
+    // 整体替换客户端列表,当前索引归 0。装配时用(cli 层 apply)
+    void set_clients(std::vector<LLMClient> clients)
+    {
+        m_clients = std::move(clients);
+        m_current_client = 0;
+    }
 
     void set_debuger(const std::function<void(const nlohmann::json&)>& debuger)
     {
@@ -73,14 +92,12 @@ class Agent
 
     bool switch_client(int index);
 
-    bool load_config(const std::string& path);
-
     // 跑一轮:用户这句话先进入上下文,再交给模型
     std::string run(const std::string& user_input);
 
     // ---------- 上下文(归 Agent 所有) ----------
 
-    // 用文件里的对话替换当前上下文;system 提示词仍以本 agent 自己的为准
+    // 用文件里的对话替换当前上下文;system 提示词仍以静态那份为准
     bool load_context(const std::string& path);
     bool save_context(const std::string& path);
     void clear_context()
@@ -121,7 +138,9 @@ class Agent
     bool m_isSubagent = false;
     int m_max_turns;
     int m_current_client = 0;
-    std::optional<msg::Message> m_system_prompt;
+    // 提示词全进程一份,放静态成员:子代理不用再单独注入
+    static std::string s_system_prompt;
+    static std::string s_subagent_system_prompt;
     std::vector<LLMClient> m_clients;
     std::vector<msg::Message> m_msgs;  // 对话上下文
 

@@ -15,7 +15,7 @@ enum class TransportKind
     Stdio,  // 起子进程(以后加,配置字段已预留)
 };
 
-// 一个 server 的连接状态。Failed 不会自动重试,要 /mcp enable 或 /mcp reload
+// 一个 server 的连接状态。Failed 不会自动重试,要 /mcp enable
 enum class ConnState
 {
     Disabled,    // 配置里 enabled=false
@@ -57,6 +57,13 @@ struct ServerConfig
     std::string command;
     std::vector<std::string> args;
     std::vector<std::pair<std::string, std::string>> env;
+
+    // 从 mcp.json 里的一条读出来。纯函数,不碰文件。
+    // 返回 false 表示这条不可用,reason 是给人看的原因(进 warnings 后跳过)
+    static bool from_json(const std::string& name,
+                          const nlohmann::json& j,
+                          ServerConfig& out,
+                          std::string& reason);
 };
 
 // 一个 MCP 工具。name 是服务端原名,调用时传它;

@@ -74,6 +74,7 @@ add_library(spriteAgent_core STATIC
     # 传输和会话是分开的:以后加 stdio 只多一个 transport_stdio.cpp,
     # client / registry 一行不用改
     src/mcp/transport_http.cpp
+    src/mcp/mcp_types.cpp
     src/mcp/mcp_client.cpp
     src/mcp/mcp_registry.cpp
 )
@@ -84,6 +85,7 @@ add_library(spriteAgent_core STATIC
 # 比靠代码约定 grep 更硬。
 add_library(spriteAgent_cli STATIC
     src/cli/command.cpp
+    src/cli/config.cpp
 )
 
 target_link_libraries(spriteAgent_cli PUBLIC spriteAgent_core)

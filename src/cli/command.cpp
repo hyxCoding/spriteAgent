@@ -40,7 +40,6 @@ Command::Result do_help(Agent&, const std::string&)
                  "  /save_conversation <文件地址>     把当前上下文写到文件\n"
                  "  /clear_context                    清空上下文\n"
                  "  /mcp                              查看 MCP server 状态和工具数\n"
-                 "  /mcp reload                       重载 mcp.json\n"
                  "  /mcp tools                        列出已注入的 MCP 工具名\n"
                  "  /mcp enable|disable <名字>        启用 / 停用某个 MCP server\n"
                  "  /exit                             退出\n";
@@ -118,7 +117,7 @@ Command::Result do_clear_context(Agent& agent, const std::string&)
     return Command::Result::Handled;
 }
 
-// /mcp 系列。四个子命令共用这一个入口,和 Command::handle 的"整行剩余"约定一致
+// /mcp 系列。各子命令共用这一个入口,和 Command::handle 的"整行剩余"约定一致
 Command::Result do_mcp(Agent&, const std::string& rest)
 {
     mcp::McpRegistry& reg = mcp::McpRegistry::instance();
@@ -132,7 +131,7 @@ Command::Result do_mcp(Agent&, const std::string& rest)
         const auto names = reg.names();
         if (names.empty())
         {
-            std::cout << "没有配置 MCP server(mcp.json 不存在或 mcpServers 为空)\n";
+            std::cout << "没有配置 MCP server(config.json 的 mcp.servers 为空或不存在)\n";
             return Command::Result::Handled;
         }
 
@@ -146,17 +145,6 @@ Command::Result do_mcp(Agent&, const std::string& rest)
                 std::cout << "  " << err;
             std::cout << "\n";
         }
-        return Command::Result::Handled;
-    }
-
-    if (rest == "reload")
-    {
-        if (!reg.reload())
-        {
-            std::cout << "重载 MCP 配置失败: " << reg.load_error() << "\n";
-            return Command::Result::Handled;
-        }
-        std::cout << "已重载 MCP 配置,当前 " << reg.snapshot().size() << " 个 MCP 工具\n";
         return Command::Result::Handled;
     }
 
@@ -201,7 +189,7 @@ Command::Result do_mcp(Agent&, const std::string& rest)
         return Command::Result::Handled;
     }
 
-    std::cout << "用法: /mcp [list|reload|tools|enable <名字>|disable <名字>]\n";
+    std::cout << "用法: /mcp [list|tools|enable <名字>|disable <名字>]\n";
     return Command::Result::Handled;
 }
 

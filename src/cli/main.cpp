@@ -4,6 +4,8 @@
 
 #include "agent.hpp"
 #include "cli/command.hpp"
+#include "cli/config.hpp"
+#include "cli/prompts.hpp"
 #include "common/encoding.hpp"
 #include "common/log.hpp"
 #include "common/str_util.hpp"
@@ -19,13 +21,38 @@ int main()
     // 消息自带 [标签],sink 只负责补换行
     logging::set_sink([](logging::Level, const std::string& msg) { std::cerr << msg << "\n"; });
 
-    Agent agent;
+    // ---- 配置:读文件和顶层切分都在 cli 层,核心层只收 set ----
+    const cli::ConfigPaths paths;
+    cli::ConfigReport report;
+    cli::AppConfig cfg;
 
-    if (!agent.load_config("config.json"))
+    // 配置是手写的,字段类型写错时 from_json 可能抛;这里兜一次,别让进程 abort
+    try
     {
-        std::cout << "大模型配置错误";
-        return 0;
+        cfg = cli::load_config(paths, report);
     }
+    catch (const std::exception& e)
+    {
+        std::cerr << "配置解析失败: " << e.what() << "\n";
+        return 1;
+    }
+
+    for (const auto& w : report.warnings)
+        std::cout << "[配置] " << w << "\n";
+
+    if (!report.ok)
+    {
+        std::cerr << "配置错误: " << report.error << "\n";
+        return 1;
+    }
+
+    Agent agent;
+    mcp::McpRegistry& registry = mcp::McpRegistry::instance();
+    cli::apply(cfg, agent, registry);
+
+    // 系统提示词硬编码在 cli/prompts.hpp,不走配置文件
+    Agent::set_system_prompt(cli::prompts::kSystem);
+    Agent::set_subagent_system_prompt(cli::prompts::kSubagent);
 
     std::vector<nlohmann::json> logs;
     agent.set_debuger([&logs](const nlohmann::json& j) { logs.push_back(j); });
@@ -52,23 +79,6 @@ int main()
             std::cout << ready << std::flush;  // 不 flush 的话重定向时完全不实时
             pending.erase(0, ready.size());    // 剩下的半截留到下一段
         });
-
-    // 三个外部模型默认跟随当前对话客户端;识图 / 生图常要换模型,单独 set 一个。
-    // 客户端不足 5 条时跳过,避免越界
-    if (agent.client_count() > 4)
-    {
-        agent.set_image_gen_client(agent.clients()[4]);
-    }
-
-    // 文件不存在 = 没配 MCP,属正常;只有内容坏了才提示
-    if (!mcp::McpRegistry::instance().load("mcp.json"))
-    {
-        std::cout << "[警告] " << mcp::McpRegistry::instance().load_error() << "\n";
-    }
-    for (const auto& w : mcp::McpRegistry::instance().warnings())
-    {
-        std::cout << "[MCP] " << w << "\n";
-    }
 
     // 模型名只显示最后一段;每轮现取,切换后自动生效
     auto current_name = [&agent]() -> std::string

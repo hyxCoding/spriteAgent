@@ -69,7 +69,7 @@ struct ImageInput
     std::string mime;  // image/png / image/jpeg / image/webp
 };
 
-// 响应取 base64 还是远程 url 由 LLMConfig::image_gen_return_kind 决定,
+// 响应取 base64 还是远程 url 由 LLMConfig::image_return 决定,
 // 适配层负责解码 / 下载,上层拿到的永远是能直接落盘的字节。
 // 输出格式固定 png,由适配层写进请求体,所以这里没有格式字段
 struct ImageGenRequest

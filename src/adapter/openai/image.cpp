@@ -29,11 +29,11 @@ class OpenAIImageGen final : public IImageGen
             return make_error<ImageGenResponse>(Err::BadResponse, "prompt 不能为空");
 
         // 解析方式由配置显式决定,配置写错就在这里明确失败
-        const std::string kind = str::lower(m_wire.cfg().image_gen_return_kind);
+        const std::string kind = str::lower(m_wire.cfg().image_return);
         if (kind != "base64" && kind != "url")
         {
-            return make_error<ImageGenResponse>(
-                Err::Unsupported, "image_gen_return_kind 只能是 base64 或 url，当前: " + kind);
+            return make_error<ImageGenResponse>(Err::Unsupported,
+                                                "image_return 只能是 base64 或 url，当前: " + kind);
         }
 
         const bool want_url = (kind == "url");
@@ -111,10 +111,9 @@ class OpenAIImageGen final : public IImageGen
 
         if (out.images.empty())
         {
-            return make_error<ImageGenResponse>(
-                Err::BadResponse,
-                std::string("响应 data 里没有 ") + field
-                    + " 字段，核对 image_gen_return_kind 是否与服务端一致");
+            return make_error<ImageGenResponse>(Err::BadResponse,
+                                                std::string("响应 data 里没有 ") + field
+                                                    + " 字段，核对 image_return 是否与服务端一致");
         }
 
         out.usage = decode_usage(resp);

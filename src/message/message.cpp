@@ -144,37 +144,6 @@ Message msg::make_text_message(Role role, std::string text)
     return m;
 }
 
-// ---------- 系统提示词:统一从这里取 ----------
-std::optional<Message> msg::get_system_prompt(const std::string& path)
-{
-    std::ifstream f(encoding::to_path(path));
-    if (!f.is_open())
-    {
-        return std::nullopt;
-    }
-
-    const nlohmann::json j = nlohmann::json::parse(f, nullptr, false);
-    if (j.is_discarded() || !j.is_object())
-    {
-        return std::nullopt;
-    }
-
-    // 文件结构:{"system_prompt": "多行文本"}
-    auto it = j.find("system_prompt");
-    if (it == j.end() || !it->is_string())
-    {
-        return std::nullopt;
-    }
-
-    std::string text = it->get<std::string>();
-    if (text.empty())
-    {
-        return std::nullopt;
-    }
-
-    return make_text_message(Role::System, std::move(text));
-}
-
 // ---------- 读对话历史 ----------
 // 整个文件就是一个 JSON 数组 [{...},{...}]。文件为空当作没有历史。
 std::optional<std::vector<Message>> msg::load_conversation_history(const std::string& path)

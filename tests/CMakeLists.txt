@@ -8,9 +8,11 @@ add_executable(test_core
 )
 
 # spriteAgent_core 的 include / 链接库都是 PUBLIC,链接它就能拿到
-# stb、nlohmann_json、openssl 等全部依赖
+# stb、nlohmann_json、openssl 等全部依赖。
+# cli 层也要链进来:配置解析(cli::parse_llm_config / parse_mcp_servers)在那里
 target_link_libraries(test_core PRIVATE
     spriteAgent_core
+    spriteAgent_cli
     GTest::gtest_main
 )
 

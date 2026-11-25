@@ -20,7 +20,7 @@ class McpClient;
 // 它和 Tools 不同:Tools 是"每个 Agent 一张表",这里管进程内唯一的连接池。
 //
 // 约定:snapshot() / tool_entries() 是唯一可能阻塞的读操作,
-// 只在有 server 变脏(enable/disable/reload/首次)时才连网。
+// 只在有 server 变脏(enable/disable/首次装配)时才连网。
 // 调用方应在建工具表时调一次,不要在工具循环里反复调。
 class McpRegistry
 {
@@ -32,11 +32,9 @@ class McpRegistry
 
     ~McpRegistry();
 
-    // 读 mcp.json。文件不存在当"没配 MCP",返回 true;内容坏了才返回 false
-    bool load(const std::string& path);
-
-    // 重读上次 load 的文件,全量重建
-    bool reload();
+    // 用已解析的配置整体替换 server 列表:关旧连接、清缓存、++revision,再建新 client。
+    // 配置从哪来不归这里管 —— 由 cli 层读文件后调本函数
+    void set_servers(std::vector<ServerConfig> servers);
 
     bool enable(const std::string& name);
     bool disable(const std::string& name);
@@ -47,7 +45,7 @@ class McpRegistry
     // 当前所有 MCP 工具的定义,可直接加进任意 Tools 实例。
     // revision 没变时返回同一份缓存,各 Agent 共享同一批 ToolEntry。
     //
-    // 每个 entry 的执行体只捕获注册名,调用时走 call():server 停用或 reload 后
+    // 每个 entry 的执行体只捕获注册名,调用时走 call():server 停用后
     // 注册名查不到,自然返回失败。不捕获 client 指针,因为那些 client 归本类所有
     const std::vector<std::shared_ptr<const ToolEntry>>& tool_entries();
 
@@ -65,16 +63,6 @@ class McpRegistry
     ConnState state(const std::string& name) const;
     std::string last_error(const std::string& name) const;
     std::size_t tool_count(const std::string& name) const;
-
-    const std::string& load_error() const
-    {
-        return m_load_error;
-    }
-
-    const std::vector<std::string>& warnings() const
-    {
-        return m_warnings;
-    }
 
    private:
     McpRegistry() = default;
@@ -103,13 +91,10 @@ class McpRegistry
     Entry* find_server(const std::string& name);
     const Entry* find_server(const std::string& name) const;
 
-    std::string m_path;
     std::vector<Entry> m_servers;
     std::vector<ToolSpec> m_snapshot;
     std::vector<std::shared_ptr<const ToolEntry>> m_entries;
     std::map<std::string, Target> m_index;
-    std::string m_load_error;
-    std::vector<std::string> m_warnings;
 
     // 所有改变工具集的写操作都 ++m_revision,
     // ensure_built() 发现和 m_built_revision 不等才重建
