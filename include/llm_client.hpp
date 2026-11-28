@@ -8,8 +8,6 @@ struct LLMClient
 {
     LLMClient() = default;
 
-    bool needCompaction = false;
-
     LLMConfig config;
 
     // 多轮对话。协议差异在 adapter 里,这里只管配置和压缩判断

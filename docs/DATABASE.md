@@ -1,0 +1,163 @@
+# 数据库
+
+会话与模型上下文的持久化。SQLite 3.53.4，单文件，无服务端，不联网。
+
+## 存什么
+
+| 表 | 内容 | 粒度 |
+| --- | --- | --- |
+| `sessions` | 会话本身 | 一个会话一行 |
+| `turns` | 问答记录 | 一轮一行（Q + A） |
+| `session_context` | 模型上下文及其 token 用量 | 整体一份 |
+
+`turns` 和 `session_context` 不是同一份数据的两种表示，所以不构成"两份真相"：一轮在 `turns` 里是 1 行，在上下文里是几十条（含工具调用与工具结果），粒度差一个数量级。
+
+**不存**：系统提示词（随代码演进，存进库会和代码里的版本打架）、思考过程（只是流式回调，不在上下文里）、工具结果的独立记录（只作为上下文的一部分存在于 blob 里）。
+
+## 表结构
+
+### sessions
+
+`id` 用 `AUTOINCREMENT`：这个 id 会对外出现，删掉之后被复用会让人困惑。
+
+`title` 是短标签，默认截取自首轮问题、能改。
+
+### turns
+
+Q 和 A 在同一行，因为"一轮结束写一次"本身就是原子的，一行 INSERT 最简单。
+
+`id` 用普通 rowid 而不是 `AUTOINCREMENT`：它从不离开数据库，只用来排序，复用无害，还能省掉 `sqlite_sequence` 的写入。
+
+`answer` 允许空串（模型返回空文本且无工具调用时如实记录），不用 `NULL` —— 语义是"这一轮的回答是空的"，不是"没有回答"。
+
+### session_context
+
+与 `sessions` 严格 1:1，`session_id` 既是主键又是外键。
+
+**为什么是整体 blob 而不是逐条消息行**：压缩是**整体重写**上下文（把一段历史换成一条摘要）。拆成逐条行就必须回答"哪些行被摘要替换了、被保留的尾部怎么去重"，那是用 O(n²) 的复杂度换 O(1) 的查询。一行 blob 让"上下文是一个可变状态"这个事实直接落在 schema 上，压缩逻辑因此对存储层完全透明。
+
+`messages_json` 用 `TEXT` 而不是 `BLOB`：UTF-8 下体积一样，但 `sqlite3` CLI 能直接看，也能用 JSON1 函数查。
+
+`usage` 记上次请求的 tokens，和上下文存在同一行：它描述的就是这份上下文有多大，分开存会出现"上下文换了、用量还是旧的"。恢复会话时连它一起读回，下一次判断该不该压缩就有依据，不用等第一轮请求回来才知道。
+
+## DDL
+
+```sql
+-- 建库前设置，只影响新建的库文件
+PRAGMA page_size = 4096;
+
+-- 持久化到文件头，设一次即可
+PRAGMA journal_mode = WAL;
+
+CREATE TABLE IF NOT EXISTS sessions (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,   -- 对外可见的稳定 id
+    title      TEXT    NOT NULL DEFAULT '',         -- 短标签
+    created_at INTEGER NOT NULL,                    -- unix 秒，UTC
+    updated_at INTEGER NOT NULL
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS turns (
+    id         INTEGER PRIMARY KEY,                 -- 只在库内排序，不对外
+    session_id INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    question   TEXT    NOT NULL,
+    answer     TEXT    NOT NULL,
+    created_at INTEGER NOT NULL
+) STRICT;
+
+CREATE INDEX IF NOT EXISTS idx_turns_session ON turns(session_id, id);
+
+CREATE TABLE IF NOT EXISTS session_context (
+    session_id    INTEGER PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+    messages_json TEXT    NOT NULL,
+    usage         INTEGER NOT NULL DEFAULT 0,       -- 上次请求的 tokens
+    updated_at    INTEGER NOT NULL
+) STRICT;
+```
+
+`STRICT` 表：类型写错时直接报错，而不是被 SQLite 的动态类型静默接受（`"abc"` 塞进 INTEGER 列也能存）。和项目里"取值一律走严格接口"的调子一致。
+
+只建了一个索引。`sessions` 按 `updated_at` 排序取列表，但会话数量是几百的量级，全表扫描加排序的开销可以忽略，不值得为它维护一个索引。`idx_turns_session` 服务"取某会话的全部轮次"（`WHERE session_id = ? ORDER BY id`）。
+
+## PRAGMA 分两类
+
+这里最容易搞错：有些是**文件属性**（设一次就写进文件头），有些是**连接属性**（每次开库都要重设）。
+
+| PRAGMA | 值 | 生效范围 | 理由 |
+| --- | --- | --- | --- |
+| `page_size` | 4096 | 文件，建库前 | 大 blob 走 overflow page |
+| `journal_mode` | WAL | 文件，设一次 | 读写不互斥，崩溃安全 |
+| `synchronous` | NORMAL | **连接** | WAL 下 commit 不 fsync，丢最后一轮可以接受 |
+| `foreign_keys` | ON | **连接** | SQLite 默认关闭，`CASCADE` 会静默失效 |
+| `busy_timeout` | 5000 | **连接** | 两个进程同时开库时不要立刻 `SQLITE_BUSY` |
+| `wal_autocheckpoint` | 4000 页 | **连接** | 默认 1000 页 ≈ 4MB，大上下文几乎每轮触发一次 checkpoint；调到 16MB 把 checkpoint 摊到几轮一次 |
+
+`foreign_keys` 默认关闭是 SQLite 的历史包袱，忘了开就等于所有 `ON DELETE CASCADE` 都是装饰。
+
+## 七条不变量
+
+1. `turns` 只增不改不删（删会话除外）。
+2. 每个 `sessions` 行**至少有一条** `turns` —— 不允许空壳会话。
+3. 有 `turns` 必有 `session_context`，严格 1:1。
+4. `session_context.updated_at == sessions.updated_at`。
+5. 同一会话内 `turns.id` 严格递增，即对话顺序。
+6. 所有时间戳是 UTC 秒。
+7. `sessions.updated_at` 只在提交一轮时更新，改 `title` 不动它（否则改个名字就把会话顶到列表最前面）。
+
+2/3/4 是跨表约束，SQLite 没法用 `CHECK` 表达，靠"只有一条写入路径、三张表在同一个事务里改"来保证。这是整个设计的核心保证，不是可有可无的约定。
+
+## 写入语义
+
+一轮一个事务：
+
+```
+BEGIN IMMEDIATE;
+  INSERT INTO sessions ...                              -- 仅第一轮
+  INSERT INTO turns(session_id, question, answer, created_at) VALUES (...);
+  INSERT INTO session_context(session_id, messages_json, usage, updated_at) VALUES (...)
+    ON CONFLICT(session_id) DO UPDATE SET
+      messages_json = excluded.messages_json,
+      usage         = excluded.usage,
+      updated_at    = excluded.updated_at;
+  UPDATE sessions SET updated_at = ? WHERE id = ?;
+COMMIT;
+```
+
+失败不开事务，库里一个字节都不变。所以库里不存在"半轮数据"，也不存在"有 QA 但没有对应上下文"这种状态。
+
+`BEGIN IMMEDIATE` 一开始就拿写锁，避免后面升级锁时撞上 `BUSY`。
+
+## 容量
+
+**不预留空间。** SQLite 按需分配页：`TEXT` 没有长度声明（`VARCHAR(N)` 的 `N` 会被忽略），schema 里不存在"给这一行留 4MB"这种概念。实际写入 4MB 才占约 1024 个 overflow page，平时 200KB 就只占 200KB。
+
+| 项 | 量级 |
+| --- | --- |
+| 1 条 turn | 1~4 KB（QA 文本） |
+| 1 份 context | 常态 100~500 KB，最大 4 MB 量级 |
+| 1 个会话 | 4 MB 量级 |
+| 100 个会话 | ~400 MB |
+
+库不截断、不校验，存多少写多少。
+
+代价在写入放大量：一份 4MB 的上下文每次覆盖写，WAL 写 4MB，checkpoint 再把 4MB 搬回主库文件，单轮约 8MB I/O。SSD 上是十几毫秒，相对一轮模型请求（秒级）可以忽略，但 `wal_autocheckpoint` 要相应调大，否则每轮都触发一次 checkpoint。
+
+文件只涨不缩：上下文从 4MB 降回 200KB 后，腾出的页进 freelist 被后续数据复用，但文件本身不会变小。需要缩文件时手动 `VACUUM`——它会重写整个文件、需要约 2 倍临时空间，别在对话中途做。WAL 文件 checkpoint 后同样不会自动缩小。
+
+## 表结构没有版本机制
+
+每次 `open` 都跑一遍 `CREATE TABLE IF NOT EXISTS`，重复打开同一个库无害。
+
+代价要说清楚：改了表结构之后，老库不会被识别出来——`IF NOT EXISTS` 会认为表已经存在直接跳过，然后第一次查新列时报 `no such column`。现在只有一个版本，删库重建就够了；真需要兼容老库时再引入 `PRAGMA user_version` 和迁移分支，那时再加。
+
+## 删除
+
+删会话 = `DELETE FROM sessions WHERE id = ?`，`CASCADE` 带走 `turns` 和 `session_context`（依赖 `foreign_keys=ON`）。
+
+## 明确不设计的
+
+| 不做 | 原因 |
+| --- | --- |
+| 逐条上下文消息行 | 压缩是整体重写，拆行要维护替换关系 |
+| 每轮上下文快照 | 存储 O(n²)，且没有回滚到第 N 轮的需求 |
+| `model` 列 | 可后加，`ALTER TABLE ADD COLUMN` 成本为零，不必现在设计 |
+| 压缩元数据（被覆盖的 seq 区间、保留的消息） | 上下文整体落盘后，这些指针没有存在的必要 |

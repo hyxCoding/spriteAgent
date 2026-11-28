@@ -28,6 +28,7 @@
 #include "image/image.hpp"
 #include "image/sprite.hpp"
 #include "mcp/mcp_types.hpp"
+#include "message/codec.hpp"
 #include "message/message.hpp"
 #include "tools/image_tool.hpp"
 #include "tools/io_tools.hpp"
@@ -192,34 +193,8 @@ int px(const Pixels& p, int x, int y, int channel)
 }  // namespace
 
 // ===========================================================================
-// 1. message:纯文本历史与落盘格式
-//
-// 这里只测 msg 模块自己那一层:构造、存盘、读回、system 提示词。
-// 内部类型 <-> 某个协议线格式的编解码在 adapter 里(src 下,测试 include 不到),
-// 所以这里断言的是"盘上写了什么",而不是"请求体长什么样"。
+// 1. message:上下文消息与 JSON 编解码
 // ===========================================================================
-
-namespace
-{
-
-// 读回整个文件的原始字节,用来断言盘上到底写了什么
-std::string read_file_raw(const std::string& path)
-{
-    std::ifstream f(encoding::to_path(path), std::ios::binary);
-    return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
-}
-
-// 直接写一份原始文本,用来造各种坏文件
-bool write_file_raw(const std::string& path, const std::string& text)
-{
-    std::ofstream f(encoding::to_path(path), std::ios::binary | std::ios::trunc);
-    if (!f)
-        return false;
-    f.write(text.data(), static_cast<std::streamsize>(text.size()));
-    return static_cast<bool>(f);
-}
-
-}  // namespace
 
 TEST(MessageTest, MakeTextMessage)
 {
@@ -231,179 +206,136 @@ TEST(MessageTest, MakeTextMessage)
     EXPECT_TRUE(m.tool_call_id.empty());
 }
 
-// 一整轮真实对话的往返:user -> assistant(带 tool_calls) -> tool -> assistant。
-// 四个字段全都要原样回来,尤其是 arguments —— 它是模型给的原始 JSON 文本,
-// 落盘再读回必须一字不差,不能被解析后重新序列化
-TEST(MessageTest, SaveLoadRoundTrip)
+// 数据库里那份上下文 blob 全靠这一对,往返一次必须一字不差
+TEST(CodecTest, TextRoundTrip)
 {
-    TempDir dir;
-    const std::string p = dir.file("context.json");
+    const std::vector<msg::Message> in = {
+        msg::make_text_message(Role::System, "系统提示"),
+        msg::make_text_message(Role::User, "你好"),
+        msg::make_text_message(Role::Assistant, "有什么可以帮你"),
+    };
 
-    std::vector<msg::Message> in;
-    in.push_back(msg::make_text_message(Role::User, "把 hero.png 裁掉透明边"));
-
-    msg::Message a{};
-    a.role = Role::Assistant;
-    a.text = "先裁边。";
-    a.tool_calls.push_back(msg::ToolCall{"call_1", "image_trim", R"({"path":"hero.png"})"});
-    in.push_back(a);
-
-    msg::Message t = msg::make_text_message(Role::Tool, "已裁边");
-    t.tool_call_id = "call_1";
-    in.push_back(t);
-
-    in.push_back(msg::make_text_message(Role::Assistant, "完成。"));
-
-    ASSERT_TRUE(msg::save_conversation_history(in, p));
-
-    const auto out = msg::load_conversation_history(p);
-    ASSERT_TRUE(out.has_value());
-    ASSERT_EQ(out->size(), in.size());
-
-    EXPECT_EQ((*out)[0].role, Role::User);
-    EXPECT_EQ((*out)[0].text, "把 hero.png 裁掉透明边");
-    EXPECT_TRUE((*out)[0].tool_calls.empty());
-    EXPECT_TRUE((*out)[0].tool_call_id.empty());
-
-    EXPECT_EQ((*out)[1].role, Role::Assistant);
-    EXPECT_EQ((*out)[1].text, "先裁边。");
-    ASSERT_EQ((*out)[1].tool_calls.size(), 1u);
-    EXPECT_EQ((*out)[1].tool_calls[0].id, "call_1");
-    EXPECT_EQ((*out)[1].tool_calls[0].name, "image_trim");
-    EXPECT_EQ((*out)[1].tool_calls[0].arguments, R"({"path":"hero.png"})");
-
-    EXPECT_EQ((*out)[2].role, Role::Tool);
-    EXPECT_EQ((*out)[2].text, "已裁边");
-    EXPECT_EQ((*out)[2].tool_call_id, "call_1");
-
-    EXPECT_EQ((*out)[3].role, Role::Assistant);
-    EXPECT_EQ((*out)[3].text, "完成。");
-}
-
-// system 提示词不落盘:读回时各 agent 用自己那份重新插到最前面。
-// 这样换 agent 角色、改提示词,旧历史照样能用
-TEST(MessageTest, SystemMessageIsNotPersisted)
-{
-    TempDir dir;
-    const std::string p = dir.file("context.json");
-
-    std::vector<msg::Message> in;
-    in.push_back(msg::make_text_message(Role::System, "你是精灵图助手"));
-    in.push_back(msg::make_text_message(Role::User, "你好"));
-
-    ASSERT_TRUE(msg::save_conversation_history(in, p));
-
-    EXPECT_EQ(read_file_raw(p).find("精灵图助手"), std::string::npos) << "system 被写进文件了";
-
-    const auto out = msg::load_conversation_history(p);
-    ASSERT_TRUE(out.has_value());
-    ASSERT_EQ(out->size(), 1u);
-    EXPECT_EQ((*out)[0].role, Role::User);
-    EXPECT_EQ((*out)[0].text, "你好");
-}
-
-// 落盘格式必须与协议无关。这条是回归闸门:哪天有人图省事把请求体直接 dump 下来,
-// content / parts / image_url 这些线格式的说法就会漏进文件里
-TEST(MessageTest, OnDiskShapeHasNoWireFormatFields)
-{
-    TempDir dir;
-    const std::string p = dir.file("context.json");
-
-    std::vector<msg::Message> in;
-    in.push_back(msg::make_text_message(Role::User, "看图"));
-    ASSERT_TRUE(msg::save_conversation_history(in, p));
-
-    const std::string raw = read_file_raw(p);
-    const json arr = json::parse(raw, nullptr, false);
-    ASSERT_FALSE(arr.is_discarded()) << raw;
+    const json arr = msg::messages_to_json(in, /*skip_system=*/false);
     ASSERT_TRUE(arr.is_array());
-    ASSERT_EQ(arr.size(), 1u);
+    ASSERT_EQ(arr.size(), 3u);
 
-    EXPECT_TRUE(arr[0].contains("role"));
-    EXPECT_TRUE(arr[0].contains("text"));
-    EXPECT_FALSE(arr[0].contains("content"));
-    EXPECT_FALSE(arr[0].contains("parts"));
-    EXPECT_FALSE(arr[0].contains("image_url"));
-}
-
-// 只说工具不说话时 text 为空,整个字段省略。
-// 注意不能写成 null —— 那是 OpenAI 线格式的写法,落盘层不该有协议痕迹
-TEST(MessageTest, EmptyTextOmitsField)
-{
-    TempDir dir;
-    const std::string p = dir.file("context.json");
-
-    msg::Message a{};
-    a.role = Role::Assistant;
-    a.tool_calls.push_back(msg::ToolCall{"call_1", "image_info", R"({"path":"a.png"})"});
-
-    std::vector<msg::Message> in{a};
-    ASSERT_TRUE(msg::save_conversation_history(in, p));
-
-    const json arr = json::parse(read_file_raw(p), nullptr, false);
-    ASSERT_TRUE(arr.is_array());
-    ASSERT_EQ(arr.size(), 1u);
-    EXPECT_FALSE(arr[0].contains("text"));
-    EXPECT_TRUE(arr[0].contains("tool_calls"));
-
-    const auto out = msg::load_conversation_history(p);
+    const auto out = msg::messages_from_json(arr);
     ASSERT_TRUE(out.has_value());
-    ASSERT_EQ(out->size(), 1u);
-    EXPECT_TRUE((*out)[0].text.empty());
-    ASSERT_EQ((*out)[0].tool_calls.size(), 1u);
-    EXPECT_EQ((*out)[0].tool_calls[0].name, "image_info");
+    ASSERT_EQ(out->size(), 3u);
+
+    EXPECT_EQ((*out)[0].role, Role::System);
+    EXPECT_EQ((*out)[0].text, "系统提示");
+    EXPECT_EQ((*out)[1].role, Role::User);
+    EXPECT_EQ((*out)[1].text, "你好");
+    EXPECT_EQ((*out)[2].role, Role::Assistant);
+    EXPECT_EQ((*out)[2].text, "有什么可以帮你");
 }
 
-// 单条坏数据只丢这一条,不能让整份历史报废 —— 否则一次崩溃写坏的条目
-// 会把用户之前所有对话一起带走
-TEST(MessageTest, DirtyEntriesAreSkipped)
+// 落盘时 system 不存:换版本后旧提示词会把新的盖掉
+TEST(CodecTest, SkipSystemDropsOnlySystem)
 {
-    TempDir dir;
-    const std::string p = dir.file("context.json");
+    std::vector<msg::Message> msgs = {
+        msg::make_text_message(Role::System, "旧版本的系统提示"),
+        msg::make_text_message(Role::User, "问题"),
+    };
+    // 顺带确认过滤只针对 system,别的角色一条不少(tool 消息必须带 id)
+    msg::Message tool = msg::make_text_message(Role::Tool, "结果");
+    tool.tool_call_id = "call_1";
+    msgs.push_back(tool);
 
-    ASSERT_TRUE(write_file_raw(p, R"([
-        {"role":"user","text":"正常"},
-        {"role":"nope","text":"未知角色"},
-        {"text":"缺 role"},
-        {"role":"tool","text":"缺 tool_call_id"},
-        {"role":"user","tool_calls":[{"id":"c","name":"f"}]},
-        {"role":"assistant"}
-    ])"));
+    const json arr = msg::messages_to_json(msgs, /*skip_system=*/true);
+    ASSERT_EQ(arr.size(), 2u);
+    EXPECT_EQ(arr[0]["role"].get<std::string>(), "user");
+    EXPECT_EQ(arr[1]["role"].get<std::string>(), "tool");
+}
 
-    const auto out = msg::load_conversation_history(p);
+// assistant 的 tool_calls 和 tool 消息的 tool_call_id 必须成对活下来
+TEST(CodecTest, ToolCallRoundTrip)
+{
+    msg::Message assistant = msg::make_text_message(Role::Assistant, "我读一下");
+    assistant.tool_calls.push_back({"call_1", "read_file", R"({"path":"a.txt"})"});
+    assistant.tool_calls.push_back({"call_2", "read_file", R"({"path":"b.txt"})"});
+
+    msg::Message tool = msg::make_text_message(Role::Tool, "文件内容");
+    tool.tool_call_id = "call_1";
+
+    const std::vector<msg::Message> in = {assistant, tool};
+    const auto out = msg::messages_from_json(msg::messages_to_json(in, false));
     ASSERT_TRUE(out.has_value());
-    ASSERT_EQ(out->size(), 1u) << "坏条目应该被逐条跳过";
-    EXPECT_EQ((*out)[0].role, Role::User);
-    EXPECT_EQ((*out)[0].text, "正常");
+    ASSERT_EQ(out->size(), 2u);
+
+    EXPECT_EQ((*out)[0].role, Role::Assistant);
+    EXPECT_EQ((*out)[0].text, "我读一下");
+    ASSERT_EQ((*out)[0].tool_calls.size(), 2u);
+    EXPECT_EQ((*out)[0].tool_calls[0].id, "call_1");
+    EXPECT_EQ((*out)[0].tool_calls[0].name, "read_file");
+    EXPECT_EQ((*out)[0].tool_calls[0].arguments, R"({"path":"a.txt"})");
+    EXPECT_EQ((*out)[0].tool_calls[1].id, "call_2");
+
+    EXPECT_EQ((*out)[1].role, Role::Tool);
+    EXPECT_EQ((*out)[1].tool_call_id, "call_1");
+    EXPECT_EQ((*out)[1].text, "文件内容");
 }
 
-// 文件级的四种失败路径。注意"空文件"和"文件不存在"语义不同:
-// 空文件是"这次会话还没存过",不是错误
-TEST(MessageTest, LoadFailures)
+// 空字段不写进 JSON:体积小一半,也不给下游留"空串算不算有值"的歧义
+TEST(CodecTest, OmitEmptyFields)
 {
-    TempDir dir;
+    msg::Message m = msg::make_text_message(Role::Assistant, "");
+    m.tool_calls.push_back({"call_1", "read_file", ""});
 
-    EXPECT_FALSE(msg::load_conversation_history(dir.file("nope.json")).has_value());
+    const json j = msg::message_to_json(m);
+    EXPECT_TRUE(j.find("text") == j.end());
+    EXPECT_TRUE(j.find("tool_call_id") == j.end());
+    ASSERT_EQ(j["tool_calls"].size(), 1u);
+    EXPECT_EQ(j["tool_calls"][0]["arguments"].get<std::string>(), "");
+}
 
-    const std::string empty = dir.file("empty.json");
-    ASSERT_TRUE(write_file_raw(empty, ""));
-    const auto e = msg::load_conversation_history(empty);
-    ASSERT_TRUE(e.has_value());
-    EXPECT_TRUE(e->empty());
+// 坏数据一律拒绝。上下文少一条就整段不合法,宁可恢复失败也不带着残缺上下文继续
+TEST(CodecTest, RejectsMalformedInput)
+{
+    // 包成单元素数组。json::array 的 initializer_list 只吃右值,左值得 push
+    auto one = [](const json& obj)
+    {
+        json arr = json::array();
+        arr.push_back(obj);
+        return arr;
+    };
 
-    const std::string broken = dir.file("broken.json");
-    ASSERT_TRUE(write_file_raw(broken, "{not json"));
-    EXPECT_FALSE(msg::load_conversation_history(broken).has_value());
+    // 整段不是数组
+    EXPECT_FALSE(msg::messages_from_json(json::object()).has_value());
 
-    // 顶层必须是数组,单个对象不行
-    const std::string obj = dir.file("obj.json");
-    ASSERT_TRUE(write_file_raw(obj, R"({"role":"user","text":"x"})"));
-    EXPECT_FALSE(msg::load_conversation_history(obj).has_value());
+    // 单条不是对象
+    EXPECT_FALSE(msg::messages_from_json(one(1)).has_value());
 
-    // 数组里一条都读不出来,等同于整份文件坏了
-    const std::string all_bad = dir.file("all_bad.json");
-    ASSERT_TRUE(write_file_raw(all_bad, R"([{"role":"nope"},{"text":"x"}])"));
-    EXPECT_FALSE(msg::load_conversation_history(all_bad).has_value());
+    // role 认不出来
+    json m = json::object();
+    m["role"] = "wizard";
+    m["text"] = "x";
+    EXPECT_FALSE(msg::messages_from_json(one(m)).has_value());
+
+    // tool 消息缺 tool_call_id
+    m = json::object();
+    m["role"] = "tool";
+    m["text"] = "x";
+    EXPECT_FALSE(msg::messages_from_json(one(m)).has_value());
+
+    // 既没文字也没工具调用
+    m = json::object();
+    m["role"] = "user";
+    EXPECT_FALSE(msg::messages_from_json(one(m)).has_value());
+
+    // user 消息带 tool_calls,只有 assistant 允许
+    m = json::object();
+    m["role"] = "user";
+    m["text"] = "x";
+    m["tool_calls"] = json::array();
+    m["tool_calls"].push_back(json{{"id", "a"}, {"name", "b"}});
+    EXPECT_FALSE(msg::messages_from_json(one(m)).has_value());
+
+    // 一段里坏一条就整段失败
+    json mixed = one(msg::message_to_json(msg::make_text_message(Role::User, "好")));
+    mixed.push_back(m);
+    EXPECT_FALSE(msg::messages_from_json(mixed).has_value());
 }
 
 // ===========================================================================

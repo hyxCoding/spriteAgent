@@ -2,7 +2,6 @@
 
 #include <atomic>
 #include <functional>
-#include <json_fwd.hpp>
 #include <memory>
 #include <optional>
 #include <string>
@@ -48,6 +47,27 @@ class Agent
         s_subagent_system_prompt = std::move(text);
     }
 
+    // ---------- 上下文(归 Agent 所有) ----------
+    void set_context(std::vector<msg::Message>&& msgs)
+    {
+        m_msgs = std::move(msgs);
+    }
+
+    const std::vector<msg::Message>& context() const
+    {
+        return m_msgs;
+    }
+
+    void set_usage(int usage)
+    {
+        m_usage = usage;
+    }
+
+    int usage()
+    {
+        return m_usage;
+    }
+
     void add_client(const LLMClient& client);
 
     // 整体替换客户端列表,当前索引归 0。装配时用(cli 层 apply)
@@ -57,15 +77,15 @@ class Agent
         m_current_client = 0;
     }
 
-    void set_debuger(const std::function<void(const nlohmann::json&)>& debuger)
-    {
-        m_debuger = debuger;
-    }
-
     // 思考过程增量回调。只有主代理挂:子代理在 run_subagent 里不传,拿不到思考过程
     void set_reasoning(const std::function<void(const std::string&)>& reasoning)
     {
         m_reasoning = reasoning;
+    }
+
+    void set_compacting(std::function<void(void)>& compacting)
+    {
+        m_compacting = compacting;
     }
 
     // ---------- 工具运行时配置 ----------
@@ -94,14 +114,10 @@ class Agent
     // 跑一轮:用户这句话先进入上下文,再交给模型
     std::string run(const std::string& user_input);
 
-    // ---------- 上下文(归 Agent 所有) ----------
-
-    // 用文件里的对话替换当前上下文;system 提示词仍以静态那份为准
-    bool load_context(const std::string& path);
-    bool save_context(const std::string& path);
-    void clear_context()
+    // 上一轮是否正常收敛。cli 层据此决定这一轮落不落库、要不要回滚上下文
+    bool last_turn_ok() const
     {
-        m_msgs.clear();
+        return m_turn_ok;
     }
 
     std::vector<std::string> client_names() const;
@@ -112,8 +128,8 @@ class Agent
     }
 
    private:
+    bool needCompaction();
     // 上下文压缩:system 保留,按轮次 / 工具调用次数 / 全压三种策略之一,
-    // 把选定范围之前的内容交给当前模型压成摘要
     void compact_context(std::vector<msg::Message>& msgs);
 
     // 重建工具表:ToolRegistry 的可用内置工具 + MCP 当前快照 + (仅主代理)spawn_subagent。
@@ -131,10 +147,11 @@ class Agent
     // spawn_subagent 的执行体:解析参数、拦住嵌套、造一个子代理跑完
     ToolResult run_subagent(const std::string& argument, ToolContext& ctx);
 
-    std::function<void(const nlohmann::json&)> m_debuger;
     std::function<void(const std::string&)> m_reasoning;  // 思考过程,只给主代理用
+    std::function<void(void)> m_compacting;               // 压缩时callback
 
     bool m_isSubagent = false;
+    int m_usage;
     int m_max_turns;
     int m_current_client = 0;
     // 提示词全进程一份,放静态成员:子代理不用再单独注入
@@ -142,6 +159,7 @@ class Agent
     static std::string s_subagent_system_prompt;
     std::vector<LLMClient> m_clients;
     std::vector<msg::Message> m_msgs;  // 对话上下文
+    bool m_turn_ok = false;            // 上一轮是否收敛,run 开头置 false
 
     // 工具表归 Agent 自己所有。子代理那份构造时就不含 spawn_subagent
     Tools m_tools;

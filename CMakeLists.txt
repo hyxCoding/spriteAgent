@@ -54,6 +54,7 @@ add_library(spriteAgent_core STATIC
     src/image/image.cpp
     src/image/sprite.cpp
     src/message/message.cpp
+    src/db/history_db.cpp
     src/tools/tools.cpp
     src/tools/tool_registry.cpp
     src/tools/calculator.cpp

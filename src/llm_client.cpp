@@ -4,23 +4,6 @@
 
 #include "adapter/factory.hpp"
 
-namespace
-{
-
-// 服务端没给 usage 时的兜底:按消息文本字节数粗估,只用来判断该不该压缩
-std::size_t rough_tokens(const adapter::ChatRequest& req)
-{
-    if (req.messages == nullptr)
-        return 0;
-
-    std::size_t bytes = 0;
-    for (const auto& m : *req.messages)
-        bytes += m.text.size();
-    return bytes / 2;
-}
-
-}  // namespace
-
 Result<adapter::ChatResponse> LLMClient::chat(const adapter::ChatRequest& req)
 {
     // 客户端本身无状态，每次现造一个，省掉缓存和生命周期管理。
@@ -35,11 +18,6 @@ Result<adapter::ChatResponse> LLMClient::chat(const adapter::ChatRequest& req)
     auto res = client->chat(req);
     if (!res)
         return res;
-
-    // 上下文快到上限时置位，下一轮开头 Agent 会压缩
-    const std::size_t total = res.value.usage.valid ? res.value.usage.total : rough_tokens(req);
-    if (total > static_cast<std::size_t>(config.compact_ratio * config.context))
-        needCompaction = true;
 
     return res;
 }

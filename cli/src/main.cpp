@@ -1,4 +1,5 @@
 #include <cstddef>
+#include <cstdint>
 #include <exception>
 #include <fstream>
 #include <iostream>
@@ -9,6 +10,7 @@
 #include "common/log.hpp"
 #include "common/str_util.hpp"
 #include "config.hpp"
+#include "db/history_db.hpp"
 #include "json.hpp"
 #include "llm_client.hpp"
 #include "mcp/mcp_registry.hpp"
@@ -51,6 +53,15 @@ int main()
     mcp::McpRegistry& registry = mcp::McpRegistry::instance();
     cli::apply(cfg, agent, registry);
 
+    // 会话库。打不开就退化成不落库 —— 存储问题不该挡住对话
+    db::HistoryDb history;
+    std::int64_t session = 0;  // 0 = 还没有会话,第一轮提交时创建
+    if (auto r = history.open("agent.db"); !r)
+        std::cerr << "[数据库] 打开失败,本次不落库: " << r.detail << "\n";
+
+    // 命令层要改会话,所以把库和当前 id 一起交出去(Env 里都是引用)
+    Command::Env env{agent, history, session};
+
     // 装配完立刻把 server 全加载一遍:之后 enable 只是放行缓存,不用等网络。
     // 串行是刻意的 —— 并发要额外解决 Entry 地址稳定和锁,收益只有启动这几秒
     if (!cfg.servers.empty())
@@ -80,9 +91,6 @@ int main()
     // 系统提示词硬编码在 cli/prompts.hpp,不走配置文件
     Agent::set_system_prompt(cli::prompts::kSystem);
     Agent::set_subagent_system_prompt(cli::prompts::kSubagent);
-
-    std::vector<nlohmann::json> logs;
-    agent.set_debuger([&logs](const nlohmann::json& j) { logs.push_back(j); });
 
     // 思考过程:边生成边显示。SSE 分块会把多字节字符切开,攒够一个完整字符才输出,
     // 半截留在 pending 里等下一段 —— 直接打出去控制台上就是乱码
@@ -127,7 +135,7 @@ int main()
 
         try
         {
-            const auto cmd = Command::handle(input, agent);
+            const auto cmd = Command::handle(input, env);
             if (cmd == Command::Result::Exit)
             {
                 break;
@@ -143,6 +151,9 @@ int main()
             // 每轮重置
             pending.clear();
             reasoning_open = false;
+
+            // 失败要整轮回滚:压缩会改变上下文长度,所以留整份快照而不是记 size
+            std::vector<msg::Message> before = agent.context();
 
             auto reply = agent.run(input);
 
@@ -162,6 +173,29 @@ int main()
             {
                 std::cout << "[结论]" << reply << "\n";
             }
+
+            // 只有正常收敛的一轮才提交;失败就回滚,库和上下文始终一致
+            if (!agent.last_turn_ok())
+            {
+                agent.set_context(std::move(before));
+            }
+            else if (history.is_open())
+            {
+                const bool fresh = (session == 0);
+                auto r = history.commit_turn(session, input, reply, agent.context(), agent.usage());
+                if (!r)
+                {
+                    std::cerr << "[数据库] 本轮未写入: " << r.detail << "\n";
+                }
+                else
+                {
+                    session = r.value;
+                    // 新会话拿第一句问题当标题,不然 /sessions 里全是一排"(未命名)"。
+                    // 标题只是给人看的,写失败不影响这轮已经落库的 QA
+                    if (fresh)
+                        (void)history.set_title(session, encoding::clip_utf8(input, 20));
+                }
+            }
         }
         catch (const std::exception& e)
         {
@@ -171,11 +205,5 @@ int main()
         std::cout << "====================================================\n你: ";
     }
 
-    std::ofstream ofs("logs.json");
-    for (const auto& x : logs)
-    {
-        ofs << x.dump(4, ' ', false) << "\n";
-    }
-    ofs.close();
     return 0;
 }

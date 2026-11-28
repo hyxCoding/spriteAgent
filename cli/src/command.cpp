@@ -1,13 +1,17 @@
 #include "command.hpp"
 
+#include <cstdint>
+#include <ctime>
 #include <functional>
 #include <iostream>
 #include <map>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "agent.hpp"
 #include "common/str_util.hpp"
+#include "db/history_db.hpp"
 #include "mcp/mcp_registry.hpp"
 #include "tools/tool_registry.hpp"
 
@@ -15,21 +19,38 @@ namespace
 {
 
 // rest 是命令名之后的整行剩余内容(已去掉首尾空白),路径类命令直接拿它当地址
-using Handler = std::function<Command::Result(Agent&, const std::string& rest)>;
+using Handler = std::function<Command::Result(Command::Env&, const std::string& rest)>;
 
-// 纯数字转 int,非法(空串/含非数字/超大)返回 0
-int to_id(const std::string& s)
+// 纯数字转 int64,非法(空串/含非数字/超过 18 位)返回 false。
+// 会话 id 是 SQLite 的 rowid,别用 int 收
+bool parse_id(const std::string& s, std::int64_t& out)
 {
-    if (s.empty() || s.size() > 9)
-        return 0;
-    int v = 0;
+    if (s.empty() || s.size() > 18)
+        return false;
+
+    std::int64_t v = 0;
     for (const char c : s)
     {
         if (c < '0' || c > '9')
-            return 0;
+            return false;
         v = v * 10 + (c - '0');
     }
-    return v;
+    out = v;
+    return true;
+}
+
+// 距今多久。列表按 updated_at 倒序,看的是"最近",相对时间比绝对时间好认,
+// 也省掉 localtime 那套平台差异
+std::string ago(std::int64_t ts)
+{
+    const std::int64_t d = static_cast<std::int64_t>(std::time(nullptr)) - ts;
+    if (d < 60)
+        return "刚刚";
+    if (d < 3600)
+        return std::to_string(d / 60) + " 分钟前";
+    if (d < 86400)
+        return std::to_string(d / 3600) + " 小时前";
+    return std::to_string(d / 86400) + " 天前";
 }
 
 // 去掉 prefix,剩下的就是名字。多打的空格顺手吃掉
@@ -45,28 +66,28 @@ bool take_name(const std::string& rest, const char* prefix, std::string& name)
     return true;
 }
 
-Command::Result do_help(Agent&, const std::string&)
+Command::Result do_help(Command::Env&, const std::string&)
 {
     std::cout << "可用命令:\n"
                  "  /?                 显示这份帮助\n"
                  "  /models            列出全部模型及序号\n"
                  "  /model <序号>      切换模型\n"
-                 "  /load <文件>       读取文件里的对话,替换当前上下文\n"
-                 "  /save <文件>       把当前上下文写到文件\n"
-                 "  /clear             清空上下文\n"
                  "  /mcp               查看 MCP server 状态和工具数\n"
                  "  /mcp on|off <名>   启用 / 停用某个 server(不重连)\n"
                  "  /mcp reload [名]   重连并重拉工具列表,不写名字就是全部\n"
                  "  /mcp tools         列出已注入的 MCP 工具名\n"
                  "  /tools             列出内置工具及开关\n"
                  "  /tools on|off <名> 启用 / 停用某个内置工具\n"
+                 "  /sessions          列出历史会话\n"
+                 "  /resume <id>       切到某个会话,打印历史并恢复上下文\n"
+                 "  /new               开新会话,清空当前上下文\n"
                  "  /exit              退出\n";
     return Command::Result::Handled;
 }
 
-Command::Result do_models(Agent& agent, const std::string&)
+Command::Result do_models(Command::Env& c, const std::string&)
 {
-    const auto names = agent.client_names();
+    const auto names = c.agent.client_names();
     for (std::size_t i = 0; i < names.size(); ++i)
     {
         std::cout << i + 1 << ". " << names[i] << "\n";
@@ -74,64 +95,27 @@ Command::Result do_models(Agent& agent, const std::string&)
     return Command::Result::Handled;
 }
 
-Command::Result do_model(Agent& agent, const std::string& rest)
+Command::Result do_model(Command::Env& c, const std::string& rest)
 {
+    Agent& agent = c.agent;
+
     if (rest.empty())
     {  // 没给序号:只列清单,不切换
         std::cout << "用法: /model <序号>\n";
-        return do_models(agent, rest);
+        return do_models(c, rest);
     }
 
-    const int id = to_id(rest);
-    if (id < 1 || id > agent.client_count())
+    std::int64_t id = 0;
+    if (!parse_id(rest, id) || id < 1 || id > agent.client_count())
     {
         std::cout << "序号无效,可选范围 1-" << agent.client_count() << "\n";
         return Command::Result::Handled;
     }
 
-    agent.switch_client(id - 1);
+    agent.switch_client(static_cast<int>(id - 1));
     // 模型名只留最后一段,去掉 deepseek-ai/ 这类厂商前缀
     std::cout << "模型已经切换为 " << str::after_last_slash(agent.current_client().config.model)
               << "\n";
-    return Command::Result::Handled;
-}
-
-Command::Result do_load(Agent& agent, const std::string& rest)
-{
-    if (rest.empty())
-    {
-        std::cout << "用法: /load <文件>\n";
-        return Command::Result::Handled;
-    }
-    if (!agent.load_context(rest))
-    {
-        std::cout << "加载对话失败: " << rest << "\n";
-        return Command::Result::Handled;
-    }
-    std::cout << "已加载对话: " << rest << "\n";
-    return Command::Result::Handled;
-}
-
-Command::Result do_save(Agent& agent, const std::string& rest)
-{
-    if (rest.empty())
-    {
-        std::cout << "用法: /save <文件>\n";
-        return Command::Result::Handled;
-    }
-    if (!agent.save_context(rest))
-    {
-        std::cout << "保存对话失败: " << rest << "\n";
-        return Command::Result::Handled;
-    }
-    std::cout << "对话已保存到: " << rest << "\n";
-    return Command::Result::Handled;
-}
-
-Command::Result do_clear(Agent& agent, const std::string&)
-{
-    agent.clear_context();
-    std::cout << "上下文已清空\n";
     return Command::Result::Handled;
 }
 
@@ -147,7 +131,7 @@ mcp::McpRegistry::Info pick(const std::vector<mcp::McpRegistry::Info>& all, cons
 }
 
 // /mcp 系列。各子命令共用这一个入口,和 Command::handle 的"整行剩余"约定一致
-Command::Result do_mcp(Agent&, const std::string& rest)
+Command::Result do_mcp(Command::Env&, const std::string& rest)
 {
     mcp::McpRegistry& reg = mcp::McpRegistry::instance();
 
@@ -226,7 +210,7 @@ Command::Result do_mcp(Agent&, const std::string& rest)
 }
 
 // /tools 只管内置工具,MCP 的开关在 /mcp
-Command::Result do_tools(Agent&, const std::string& rest)
+Command::Result do_tools(Command::Env&, const std::string& rest)
 {
     ToolRegistry& reg = ToolRegistry::instance();
 
@@ -266,14 +250,106 @@ Command::Result do_tools(Agent&, const std::string& rest)
     return Command::Result::Handled;
 }
 
-Command::Result do_exit(Agent&, const std::string&)
+Command::Result do_exit(Command::Env&, const std::string&)
 {
     return Command::Result::Exit;
 }
 
+// /sessions 只列,不切。* 标出当前会话
+Command::Result do_sessions(Command::Env& c, const std::string&)
+{
+    if (!c.db.is_open())
+    {
+        std::cout << "会话库未打开,本次运行不落库\n";
+        return Command::Result::Handled;
+    }
+
+    auto r = c.db.list_sessions();
+    if (!r)
+    {
+        std::cout << "读取会话列表失败: " << r.detail << "\n";
+        return Command::Result::Handled;
+    }
+    if (r.value.empty())
+    {
+        std::cout << "还没有会话\n";
+        return Command::Result::Handled;
+    }
+
+    for (const auto& s : r.value)
+    {
+        std::cout << (s.id == c.current ? "* " : "  ") << s.id << "  "
+                  << (s.title.empty() ? "(未命名)" : s.title) << "  " << ago(s.updated_at) << "\n";
+    }
+    return Command::Result::Handled;
+}
+
+// /resume 先打印历史 QA,再把上下文整份换掉。
+// 上下文读不出来就不切 —— 半截上下文继续跑会把库写坏
+Command::Result do_resume(Command::Env& c, const std::string& rest)
+{
+    if (!c.db.is_open())
+    {
+        std::cout << "会话库未打开,无法恢复\n";
+        return Command::Result::Handled;
+    }
+
+    std::int64_t id = 0;
+    if (!parse_id(rest, id))
+    {
+        std::cout << "用法: /resume <会话 id>,用 /sessions 查看\n";
+        return Command::Result::Handled;
+    }
+
+    auto turns = c.db.load_turns(id);
+    if (!turns)
+    {
+        std::cout << "读取会话 " << id << " 失败: " << turns.detail << "\n";
+        return Command::Result::Handled;
+    }
+
+    auto ctx = c.db.load_context(id);
+    if (!ctx)
+    {
+        std::cout << "会话 " << id << " 的上下文无法恢复: " << ctx.detail << "\n";
+        return Command::Result::Handled;
+    }
+
+    // 会话行只在 commit_turn 里建,所以"QA 和上下文都空"就等于没有这个会话
+    if (turns.value.empty() && ctx.value.messages.empty())
+    {
+        std::cout << "没有 id 为 " << id << " 的会话\n";
+        return Command::Result::Handled;
+    }
+
+    // usage 先取出来,messages 紧接着被 move
+    const int usage = ctx.value.usage;
+    c.agent.set_context(std::move(ctx.value.messages));
+    c.agent.set_usage(usage);
+    c.current = id;
+
+    std::cout << "已切到会话 " << id << ",历史 " << turns.value.size() << " 轮\n";
+    for (const auto& t : turns.value)
+    {
+        std::cout << "你: " << t.question << "\n";
+        std::cout << "模型: " << t.answer << "\n";
+    }
+    return Command::Result::Handled;
+}
+
+// 只清内存,不删库:旧会话原样留着,/resume 还能回去
+Command::Result do_new(Command::Env& c, const std::string&)
+{
+    c.agent.set_context(std::vector<msg::Message>{});
+    c.agent.set_usage(0);  // 新会话的用量从零开始,别拿上个会话的额度去判压缩
+    c.current = 0;
+    std::cout << "已开始新会话,上下文已清空\n";
+    return Command::Result::Handled;
+}
+
 }  // namespace
 
-Command::Result Command::handle(const std::string& input, Agent& agent)
+Command::Result Command::handle(const std::string& input, Env env)
 {
     // 命令必须以 '/' 开头(前面允许有空白),否则不是命令
     const std::size_t head = input.find_first_not_of(" \t\r\n");
@@ -299,11 +375,11 @@ Command::Result Command::handle(const std::string& input, Agent& agent)
         {"/?", do_help},
         {"/models", do_models},
         {"/model", do_model},
-        {"/load", do_load},
-        {"/save", do_save},
-        {"/clear", do_clear},
         {"/mcp", do_mcp},
         {"/tools", do_tools},
+        {"/sessions", do_sessions},
+        {"/resume", do_resume},
+        {"/new", do_new},
         {"/exit", do_exit},
     };
 
@@ -314,5 +390,5 @@ Command::Result Command::handle(const std::string& input, Agent& agent)
         return Result::Handled;
     }
 
-    return it->second(agent, rest);
+    return it->second(env, rest);
 }

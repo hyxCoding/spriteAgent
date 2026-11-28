@@ -15,6 +15,7 @@ enum class Err
     BadResponse,  // 非 JSON、缺字段、200 里带 error 体
     Unsupported,  // 当前协议没有这个能力
     ToolFailed,   // 工具自身判断失败:参数错、文件不存在等
+    Storage,      // 数据库 / 磁盘读写失败,或存下来的数据坏了
 };
 
 // 统一返回包。

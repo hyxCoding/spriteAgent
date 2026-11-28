@@ -1,12 +1,9 @@
 #include "message/message.hpp"
 
-#include <fstream>
-#include <iterator>
-#include <json.hpp>
 #include <utility>
 
-#include "common/encoding.hpp"
 #include "common/json_util.hpp"
+#include "message/codec.hpp"
 
 using msg::Message;
 using msg::ToolCall;
@@ -53,15 +50,8 @@ bool msg::role_from_string(const std::string& s, Role& out)
     return false;
 }
 
-// 对话历史的落盘格式:msg::Message 的直译,纯文本。
-// 不含协议字段,不存图片 / 音频数据,所以换协议换模型后老文件照样读得回来。
-namespace
-{
-
-constexpr int kIndent = 4;
-
 // ---------- 单条消息 ----------
-nlohmann::json message_to_json(const Message& m)
+nlohmann::json msg::message_to_json(const Message& m)
 {
     nlohmann::json j = {{"role", msg::role_to_string(m.role)}};
 
@@ -82,7 +72,7 @@ nlohmann::json message_to_json(const Message& m)
     return j;
 }
 
-std::optional<Message> message_from_json(const nlohmann::json& j)
+std::optional<Message> msg::message_from_json(const nlohmann::json& j)
 {
     if (!j.is_object())
         return std::nullopt;
@@ -133,31 +123,22 @@ std::optional<Message> message_from_json(const nlohmann::json& j)
     return m;
 }
 
-}  // namespace
-
-// ---------- 造一条纯文本消息 ----------
-Message msg::make_text_message(Role role, std::string text)
+// ---------- 整段消息 ----------
+nlohmann::json msg::messages_to_json(const std::vector<Message>& msgs, bool skip_system)
 {
-    Message m{};
-    m.role = role;
-    m.text = std::move(text);
-    return m;
+    nlohmann::json arr = nlohmann::json::array();
+    for (const auto& m : msgs)
+    {
+        if (skip_system && m.role == Role::System)
+            continue;
+        arr.push_back(message_to_json(m));
+    }
+    return arr;
 }
 
-// ---------- 读对话历史 ----------
-// 整个文件就是一个 JSON 数组 [{...},{...}]。文件为空当作没有历史。
-std::optional<std::vector<Message>> msg::load_conversation_history(const std::string& path)
+std::optional<std::vector<Message>> msg::messages_from_json(const nlohmann::json& arr)
 {
-    std::ifstream f(encoding::to_path(path), std::ios::binary);
-    if (!f.is_open())
-        return std::nullopt;
-
-    const std::string text((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
-    if (text.empty())
-        return std::vector<Message>{};
-
-    const nlohmann::json arr = nlohmann::json::parse(text, nullptr, false);
-    if (arr.is_discarded() || !arr.is_array())
+    if (!arr.is_array())
         return std::nullopt;
 
     std::vector<Message> out;
@@ -166,35 +147,17 @@ std::optional<std::vector<Message>> msg::load_conversation_history(const std::st
     {
         auto m = message_from_json(item);
         if (!m)
-        {
-            continue;
-        }
+            return std::nullopt;  // 严格:一条坏了整段都不要
         out.push_back(std::move(*m));
     }
-    if (out.empty() && !arr.empty())
-        return std::nullopt;  // 一条都没成功
-
     return out;
 }
 
-// ---------- 写对话历史 ----------
-// 写成标准 JSON 数组,整个文件一份文档。
-bool msg::save_conversation_history(const std::vector<Message>& msgs, const std::string& path)
+// ---------- 造一条纯文本消息 ----------
+Message msg::make_text_message(Role role, std::string text)
 {
-    nlohmann::json arr = nlohmann::json::array();
-    for (const auto& m : msgs)
-    {
-        if (m.role == Role::System)
-            continue;
-        arr.push_back(message_to_json(m));
-    }
-
-    std::ofstream f(encoding::to_path(path), std::ios::binary | std::ios::trunc);
-    if (!f.is_open())
-        return false;
-
-    const std::string text = arr.dump(kIndent);
-    f.write(text.data(), static_cast<std::streamsize>(text.size()));
-    f.put('\n');
-    return static_cast<bool>(f);
+    Message m{};
+    m.role = role;
+    m.text = std::move(text);
+    return m;
 }

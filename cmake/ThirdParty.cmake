@@ -144,6 +144,47 @@ add_subdirectory("${CURL_ROOT}"
 # 运行时找不到 gtest_main.dll 直接 0xc0000135。curl 的目标已经建好了,改回去不影响它。
 set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
 
+# ========== SQLiteCpp ==========
+# 包内自带 sqlite3.c(SQLITECPP_INTERNAL_SQLITE 默认 ON),从源码编,
+# 不联网、也不去找系统里的 sqlite3。
+#
+# 必须放在上面 BUILD_SHARED_LIBS 收回 OFF 之后:SQLiteCpp 和 sqlite3 都是
+# 不带类型的 add_library,开关是 ON 的话会被编成 DLL —— 和 googletest 当初
+# 踩的是同一个坑(产物落在别的目录,运行时 0xc0000135)。
+set(SQLITECPP_DIR "${THIRD_PARTY_DIR}/SQLiteCpp-3.4.0" CACHE PATH "SQLiteCpp 源码根目录")
+
+foreach(_file IN ITEMS
+    "${SQLITECPP_DIR}/CMakeLists.txt"
+    "${SQLITECPP_DIR}/sqlite3/sqlite3.c"
+)
+    if(NOT EXISTS "${_file}")
+        message(FATAL_ERROR
+            "找不到依赖文件: ${_file}\n"
+            "当前 SQLITECPP_DIR = \"${SQLITECPP_DIR}\"")
+    endif()
+endforeach()
+
+# 默认全是开的:会去 find_package(Python) 找 cpplint、找 cppcheck、
+# 装 install 规则,在 configure 阶段引入和本项目无关的失败
+set(SQLITECPP_RUN_CPPLINT     OFF CACHE BOOL "" FORCE)
+set(SQLITECPP_RUN_CPPCHECK    OFF CACHE BOOL "" FORCE)
+set(SQLITECPP_BUILD_EXAMPLES  OFF CACHE BOOL "" FORCE)
+set(SQLITECPP_BUILD_TESTS     OFF CACHE BOOL "" FORCE)
+set(SQLITECPP_INSTALL         OFF CACHE BOOL "" FORCE)
+set(SQLITECPP_INCLUDE_SCRIPT  OFF CACHE BOOL "" FORCE)
+set(SQLITECPP_INTERNAL_SQLITE ON  CACHE BOOL "" FORCE)
+
+add_subdirectory("${SQLITECPP_DIR}"
+                 "${CMAKE_BINARY_DIR}/_deps/SQLiteCpp"
+                 EXCLUDE_FROM_ALL)
+
+# PRIVATE:只有 history_db.cpp 用到,SQLiteCpp 的头文件不往外传
+target_link_libraries(spriteAgent_core PRIVATE SQLiteCpp)
+
+# 它的头文件不是本项目的代码,按 SYSTEM 引入:否则 -Wconversion /
+# -Wold-style-cast 这类严格警告会烧到第三方头上
+target_include_directories(spriteAgent_core SYSTEM PRIVATE "${SQLITECPP_DIR}/include")
+
 # libcurl_shared 自带 INTERFACE_INCLUDE_DIRECTORIES 指向 curl 的 include 目录,
 # 所以 <curl/curl.h> 不用再手写 include 路径。
 # PRIVATE:只有 llm_client.cpp 用到,不需要传播给可执行文件和测试。

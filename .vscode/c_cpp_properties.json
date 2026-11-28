@@ -11,7 +11,8 @@
                 "D:/third_party/openssl-win64-v3.5.8/include",
                 "D:/third_party/nlohmann_json",
                 "D:/third_party/googletest-1.18.0/googletest/include",
-                "D:/third_party/curl-8.23.0/include"
+                "D:/third_party/curl-8.23.0/include",
+                "D:/third_party/SQLiteCpp-3.4.0/include"
             ],
             "defines": [
                 "_DEBUG",

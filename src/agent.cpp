@@ -24,6 +24,17 @@ constexpr int kMaxSubagentDepth = 1;
 std::string Agent::s_system_prompt;
 std::string Agent::s_subagent_system_prompt;
 
+bool Agent::needCompaction()
+{
+    if (m_current_client == 0)  // 没有可用代理
+    {
+        return false;
+    }
+    int limit =
+        static_cast<int>(current_client().config.context * current_client().config.compact_ratio);
+    return m_usage > limit;
+}
+
 // 压缩上下文:system 原样保留,中间一段交给当前模型压成摘要。按顺序命中即止:
 //   1) 轮次超过 kKeepRounds   -> 保留最近几轮 user 起的原文,压缩更早的;
 //   2) 工具调用超过 kKeepTools -> 保留最近几次往返,当前那条 user 指令单独保住;
@@ -162,6 +173,11 @@ void Agent::compact_context(std::vector<msg::Message>& msgs)
     adapter::ChatRequest req;
     req.messages = &req_msgs;
 
+    if (m_compacting)
+    {
+        m_compacting();
+    }
+
     auto reply = m_clients[m_current_client].chat(req);
     if (!reply)
         return;  // 摘要请求失败就放弃这次压缩
@@ -185,7 +201,7 @@ void Agent::compact_context(std::vector<msg::Message>& msgs)
     msgs = std::move(compacted);
 }
 
-Agent::Agent(bool is_subagent)
+Agent::Agent(bool is_subagent) : m_usage(0)
 {
     // 子代理和主代理只差两个值
     m_isSubagent = is_subagent;
@@ -273,8 +289,7 @@ ToolResult Agent::run_subagent(const std::string& argument, ToolContext& ctx)
     sub.add_client(ctx.subagent_client);
     sub.set_tool_depth(ctx.depth + 1);
 
-    // 同步 debuger 和三个外部模型
-    sub.set_debuger(m_debuger);
+    // 同步三个外部模型
     sub.set_subagent_client(ctx.subagent_client);
     sub.set_vision_client(ctx.vision_client);
     sub.set_image_gen_client(ctx.image_gen_client);
@@ -305,6 +320,8 @@ ToolContext Agent::make_tool_context()
 
 std::string Agent::run(const std::string& user_input)
 {
+    m_turn_ok = false;
+
     if (m_clients.empty())
         return "当前无可用代理";
 
@@ -328,10 +345,9 @@ std::string Agent::run(const std::string& user_input)
     for (int turn = 0; turn < m_max_turns; ++turn)
     {
         // 0) 压缩上下文
-        if (m_clients[m_current_client].needCompaction)
+        if (needCompaction())
         {
             compact_context(m_msgs);
-            m_clients[m_current_client].needCompaction = false;
         }
 
         // 1) 组装请求。messages 直接指向上下文，不拷贝
@@ -346,15 +362,12 @@ std::string Agent::run(const std::string& user_input)
         auto reply = m_clients[m_current_client].chat(req);
         if (!reply)
         {
-            if (m_debuger)
-                m_debuger(json{{"error", reply.detail}, {"stage", "chat"}});
-
             // 流式时屏幕上有半截正文,直接丢弃:这条消息从没进过上下文
             return "代理请求失败: " + reply.detail;
         }
 
         // 3) assistant 消息(含 tool_calls)先进历史,标准要求如此。
-        //    calls 和文本先拷出来:下面往 m_msgs 里塞 tool 结果会让 assistant 的引用失效
+        m_usage = static_cast<int>(reply.value.usage.input);
         msg::Message assistant = std::move(reply.value.message);
         const std::vector<msg::ToolCall> calls = assistant.tool_calls;
         const std::string assistant_text = assistant.text;
@@ -363,6 +376,7 @@ std::string Agent::run(const std::string& user_input)
         // 4) 没有工具调用,任务结束
         if (calls.empty())
         {
+            m_turn_ok = true;
             return assistant_text;
         }
 
@@ -378,35 +392,6 @@ std::string Agent::run(const std::string& user_input)
         }
     }
     return "未在规定次数内完成任务";
-}
-
-// 用文件里的对话替换当前上下文。
-// system 提示词以本 agent 自己的为准:文件里存的旧 system 直接丢掉,换成当前这条。
-bool Agent::load_context(const std::string& path)
-{
-    auto loaded = msg::load_conversation_history(path);
-    if (!loaded)
-        return false;
-
-    std::vector<msg::Message> msgs;
-    msgs.reserve(loaded->size() + 1);
-    if (!s_system_prompt.empty())
-        msgs.push_back(msg::make_text_message(Role::System, s_system_prompt));
-    for (auto& m : *loaded)
-    {
-        if (m.role == Role::System)
-            continue;
-        msgs.push_back(std::move(m));
-    }
-
-    m_msgs = std::move(msgs);
-    return true;
-}
-
-// 把当前上下文写到文件(含首条 system)
-bool Agent::save_context(const std::string& path)
-{
-    return msg::save_conversation_history(m_msgs, path);
 }
 
 std::vector<std::string> Agent::client_names() const
