@@ -8,6 +8,7 @@
 #include "mcp/mcp_registry.hpp"
 #include "message/message.hpp"
 #include "tools/tool_context.hpp"
+#include "tools/tool_registry.hpp"
 #include "tools/tools.hpp"
 
 using json = nlohmann::json;
@@ -212,14 +213,10 @@ bool Agent::switch_client(int index)
 void Agent::refresh_tools()
 {
     m_tools.clear();
-
-    // 内置模板是全局共享的 const 数据,这里只是把 shared_ptr 拷进表里,
-    // 不复制任何 std::function
-    for (const auto& e : builtin_templates())
+    // MCP 工具和内置工具进同一张表。
+    for (const auto& e : ToolRegistry::instance().available())
         m_tools.add(e);
 
-    // MCP 工具和内置工具进同一张表。revision 没变时 tool_entries() 返回缓存,
-    // 变了才重建那一批(可能连网,所以只在建表时调,不要放进工具循环)
     for (const auto& e : mcp::McpRegistry::instance().tool_entries())
         m_tools.add(e);
 
@@ -228,7 +225,6 @@ void Agent::refresh_tools()
         m_tools.add(make_spawn_entry());
 
     m_tool_infos = m_tools.get_tools();
-    m_mcp_revision = mcp::McpRegistry::instance().revision();
 }
 
 std::shared_ptr<const ToolEntry> Agent::make_spawn_entry()
@@ -323,10 +319,7 @@ std::string Agent::run(const std::string& user_input)
     // 用户这句话先进上下文,再开始跑
     m_msgs.push_back(msg::make_text_message(Role::User, user_input));
 
-    // MCP 工具集变了才重建工具表。正常情况下这里就是一次 uint64 比较 ——
-    // 不要在工具循环里查 revision,那会反复问注册表
-    if (m_mcp_revision != mcp::McpRegistry::instance().revision())
-        refresh_tools();
+    refresh_tools();
 
     // 工具环境一份,整轮复用。子代理会自己再造一份(depth + 1),
     // 不共享 —— 否则嵌套时两边会互相覆盖

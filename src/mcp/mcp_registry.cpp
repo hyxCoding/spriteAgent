@@ -1,6 +1,7 @@
 #include "mcp/mcp_registry.hpp"
 
 #include <cstdio>
+#include <set>
 #include <utility>
 
 #include "mcp/mcp_client.hpp"
@@ -44,8 +45,8 @@ std::string short_hash(const std::string& s)
     return std::string(buf, 4);
 }
 
-// mcp__<server>__<tool>。超 64 字符就截断 + 哈希后缀 ——
-// 哈希算的是 server/tool 的原文,所以两个长名字截断后不会撞在一起
+// mcp__<server>__<tool>。超 64 字符截断 + 哈希后缀
+// 哈希算的是原文,所以两个长名字截断后不会撞在一起
 std::string make_registered_name(const std::string& server, const std::string& tool)
 {
     std::string name = "mcp__" + sanitize(server) + "__" + sanitize(tool);
@@ -66,224 +67,203 @@ McpRegistry& McpRegistry::instance()
     return registry;
 }
 
-// 定义在这里,Entry 里的 unique_ptr<McpClient> 才能见到完整类型
+// Entry 里的 unique_ptr<McpClient> 要完整类型
 McpRegistry::~McpRegistry() = default;
+
+McpRegistry::Entry McpRegistry::make_entry(ServerConfig cfg)
+{
+    Entry e;
+    e.cfg = std::move(cfg);
+    e.client = std::make_unique<McpClient>(e.cfg, std::make_unique<HttpTransport>(e.cfg));
+    return e;
+}
 
 void McpRegistry::set_servers(std::vector<ServerConfig> servers)
 {
-    close_all();
+    // clear 会析构 Entry,~McpClient 里已关 transport
     m_servers.clear();
-    m_snapshot.clear();
-    m_index.clear();
-    ++m_revision;  // 配置换了,快照必须重建
 
+    m_servers.reserve(servers.size());
     for (auto& cfg : servers)
+        m_servers.push_back(make_entry(std::move(cfg)));
+}
+
+bool McpRegistry::add_server(ServerConfig server)
+{
+    const std::string name = server.name;
+    if (find_server(name) != nullptr)
+        return false;  // 重名不动,要改就 update_server
+
+    server.enabled = false;  // 默认停用
+    m_servers.push_back(make_entry(std::move(server)));
+
+    reload(name);  // 先缓存好,enable 时才不用等网络
+    return true;
+}
+
+bool McpRegistry::remove_server(const std::string& name)
+{
+    for (auto it = m_servers.begin(); it != m_servers.end(); ++it)
     {
-        Entry e;
-        e.cfg = std::move(cfg);
-        e.client = std::make_unique<McpClient>(e.cfg, std::make_unique<HttpTransport>(e.cfg));
-        m_servers.push_back(std::move(e));
+        if (it->cfg.name != name)
+            continue;
+
+        m_servers.erase(it);  // 析构时关连接
+        return true;
     }
+    return false;
+}
+
+bool McpRegistry::update_server(const std::string& name, ServerConfig server)
+{
+    Entry* e = find_server(name);
+    if (e == nullptr)
+        return false;
+
+    server.enabled = e->cfg.enabled;  // 开关沿用原来的
+
+    *e = make_entry(std::move(server));
+    reload(e->cfg.name);  // 立刻按新配置拉一遍
+    return true;
 }
 
 bool McpRegistry::enable(const std::string& name)
 {
-    Entry* e = find_server(name);
-    if (e == nullptr)
-        return false;
-
-    e->cfg.enabled = true;
-    e->last_error.clear();
-    if (e->client)
-        e->client->reset();  // 打回 Idle,下次快照重新握手
-
-    ++m_revision;
-    return true;
+    return set_enabled(name, true);
 }
 
 bool McpRegistry::disable(const std::string& name)
 {
+    return set_enabled(name, false);
+}
+
+bool McpRegistry::set_enabled(const std::string& name, bool on)
+{
     Entry* e = find_server(name);
     if (e == nullptr)
         return false;
 
-    e->cfg.enabled = false;
-    e->tools.clear();
-    e->last_error.clear();
-    if (e->client)
-        e->client->reset();
-
-    ++m_revision;
+    e->cfg.enabled = on;
     return true;
 }
 
-const std::vector<ToolSpec>& McpRegistry::snapshot()
+bool McpRegistry::load(const std::string& name)
 {
-    ensure_built();
-    return m_snapshot;
+    Entry* e = find_server(name);
+    if (e == nullptr || !e->client)
+        return false;
+
+    // 有缓存就直接用。连接中途挂掉的交给 rebuild 那一层过滤,不在这里重连
+    if (e->tools)
+        return true;
+
+    return reload(name);
 }
 
-const std::vector<std::shared_ptr<const ToolEntry>>& McpRegistry::tool_entries()
+bool McpRegistry::reload(const std::string& name)
 {
-    ensure_built();
-    return m_entries;
-}
+    Entry* e = find_server(name);
+    if (e == nullptr || !e->client)
+        return false;
 
-// 两个缓存(声明快照 / ToolEntry 定义)由同一个 revision 驱动,所以只留一个版本号:
-// 以前是两个计数器,而 tool_entries() 开头必调 snapshot(),两者恒同步,白维护一份
-void McpRegistry::ensure_built()
-{
-    if (m_built_revision == m_revision)
-        return;
+    // 旧缓存作废,连接打回 Idle 重新握手。不看 enabled:停用的也要先缓存
+    e->tools.reset();
+    e->last_error.clear();
+    e->client->reset();
 
-    rebuild_snapshot();
-    rebuild_entries();
-    m_built_revision = m_revision;
-}
-
-void McpRegistry::rebuild_entries()
-{
-    m_entries.clear();
-    m_entries.reserve(m_snapshot.size());
-
-    for (const auto& t : m_snapshot)
+    if (!e->client->connect())
     {
-        auto e = std::make_shared<ToolEntry>();
-        e->name = t.name;
-        e->description = t.description;
-        e->parameters = t.parameters;
-
-        // 只捕获注册名,不捕获 client:server 停用后 call() 查不到这个名字,
-        // 自然返回失败。捕获 client 指针会绕过这层判断,打到已脱管的连接上
-        const std::string registered = t.name;
-        e->fn = [registered](const std::string& args, ToolContext&)
-        { return McpRegistry::instance().call(registered, args); };
-
-        m_entries.push_back(std::move(e));
-    }
-}
-
-Result<std::string> McpRegistry::call(const std::string& registered, const std::string& args)
-{
-    const auto it = m_index.find(registered);
-    if (it == m_index.end())
-    {
-        return make_error<std::string>(
-            Err::ToolFailed, "找不到工具 " + registered + "(MCP 工具可能已停用,可用 /mcp 查看)");
+        e->last_error = e->client->last_error();
+        return false;
     }
 
-    const Target& t = it->second;
-    if (t.server >= m_servers.size() || !m_servers[t.server].client)
-        return make_error<std::string>(Err::ToolFailed,
-                                       "MCP 工具 " + registered + " 所属的 server 已移除");
-
-    Entry& e = m_servers[t.server];
-    if (!e.cfg.enabled)
-        return make_error<std::string>(Err::ToolFailed, "MCP server " + e.cfg.name + " 已停用");
-
-    auto res = e.client->call_tool(t.tool, args);
-    if (!res)
+    std::vector<ToolDef> fetched;
+    if (!e->client->list_tools(fetched))
     {
-        e.last_error = res.detail;
-        // 只有连接真的挂了才让快照重建。参数写错这类业务失败不该触发重连,
-        // 否则模型每犯一次错,下一轮就要把所有 server 重新 tools/list 一遍
-        if (e.client->state() == ConnState::Failed)
-            ++m_revision;
+        e->last_error = e->client->last_error();
+        return false;
     }
 
-    // 原样透传:Err 和 detail 都已经是对的,不再包一层前缀
-    return res;
+    e->tools = std::move(fetched);
+    return true;
 }
 
-std::vector<std::string> McpRegistry::names() const
+std::vector<std::shared_ptr<const ToolEntry>> McpRegistry::tool_entries() const
 {
-    std::vector<std::string> out;
-    out.reserve(m_servers.size());
+    std::vector<std::shared_ptr<const ToolEntry>> out;
+
+    // 注册名要全局唯一,跨 server 也要保证
+    std::set<std::string> seen;
+
     for (const auto& e : m_servers)
-        out.push_back(e.cfg.name);
+    {
+        // 停用的、没加载成功的、连接已经挂了的,都不进表
+        if (!e.cfg.enabled || !e.tools || !e.client || e.client->state() == ConnState::Failed)
+            continue;
+
+        for (const ToolDef& t : *e.tools)
+        {
+            const std::string reg = make_registered_name(e.cfg.name, t.name);
+            if (!seen.insert(reg).second)
+                continue;  // 撞名就跳过,后到的让位
+
+            auto entry = std::make_shared<ToolEntry>();
+            entry->name = reg;
+            entry->description = t.description.empty()
+                                     ? ("MCP 工具 " + t.name + "(来自 " + e.cfg.name + ")")
+                                     : t.description;
+            entry->parameters = normalize_schema(t.schema);
+
+            // 只捕获名字,不捕获 client —— 停用/删除后 call() 自然查不到
+            const std::string server = e.cfg.name;
+            const std::string tool = t.name;
+            entry->fn = [server, tool](const std::string& args, ToolContext&)
+            { return McpRegistry::instance().call(server, tool, args); };
+
+            out.push_back(std::move(entry));
+        }
+    }
+
     return out;
 }
 
-ConnState McpRegistry::state(const std::string& name) const
+std::vector<McpRegistry::Info> McpRegistry::list() const
 {
-    const Entry* e = find_server(name);
-    if (e == nullptr || !e->cfg.enabled)
-        return ConnState::Disabled;
-    return e->client ? e->client->state() : ConnState::Idle;
-}
+    std::vector<Info> out;
+    out.reserve(m_servers.size());
 
-std::string McpRegistry::last_error(const std::string& name) const
-{
-    const Entry* e = find_server(name);
-    return (e == nullptr) ? std::string() : e->last_error;
-}
-
-std::size_t McpRegistry::tool_count(const std::string& name) const
-{
-    const Entry* e = find_server(name);
-    return (e == nullptr) ? 0 : e->tools.size();
-}
-
-void McpRegistry::close_all()
-{
-    for (auto& e : m_servers)
+    for (const auto& e : m_servers)
     {
-        if (e.client)
-            e.client->reset();
+        Info info;
+        info.name = e.cfg.name;
+        info.enabled = e.cfg.enabled;
+        info.state = e.client ? e.client->state() : ConnState::Idle;
+        info.tools = e.tools ? e.tools->size() : 0;
+        info.error = e.last_error;
+        out.push_back(std::move(info));
     }
+
+    return out;
 }
 
-void McpRegistry::rebuild_snapshot()
+Result<std::string>
+McpRegistry::call(const std::string& server, const std::string& tool, const std::string& args)
 {
-    m_snapshot.clear();
-    m_index.clear();
+    Entry* e = find_server(server);
+    if (e == nullptr || !e->client)
+        return make_error<std::string>(Err::ToolFailed, "MCP server " + server + " 已移除");
 
-    for (std::size_t si = 0; si < m_servers.size(); ++si)
+    if (!e->cfg.enabled)
+        return make_error<std::string>(Err::ToolFailed, "MCP server " + server + " 已停用");
+
+    auto res = e->client->call_tool(tool, args);
+    if (!res)  // 调用失败不 reload,避免卡死在 reload 过程
     {
-        Entry& e = m_servers[si];
-        e.tools.clear();
-
-        if (!e.cfg.enabled || !e.client)
-            continue;
-
-        // Failed 不自动重试:自动重连会在每轮引入不可控延迟,而且用户看不见。
-        // 要恢复就 /mcp enable
-        if (e.client->state() == ConnState::Failed)
-            continue;
-
-        if (e.client->state() != ConnState::Ready && !e.client->connect())
-        {
-            e.last_error = e.client->last_error();
-            continue;  // 失败隔离:只跳过这一个,继续后面的 server
-        }
-
-        if (!e.client->list_tools(e.tools))
-        {
-            e.last_error = e.client->last_error();
-            continue;
-        }
-
-        for (const ToolDef& t : e.tools)
-        {
-            const std::string reg = make_registered_name(e.cfg.name, t.name);
-            if (m_index.find(reg) != m_index.end())
-            {
-                // 清洗 + 截断后撞名。宁可少一个,也不能让模型看到两个同名工具
-                e.last_error = "工具 " + t.name + " 的注册名 " + reg + " 与已有工具重名,已跳过";
-                continue;
-            }
-
-            ToolSpec spec;
-            spec.name = reg;
-            spec.description = t.description.empty()
-                                   ? ("MCP 工具 " + t.name + "(来自 " + e.cfg.name + ")")
-                                   : t.description;
-            spec.parameters = normalize_schema(t.schema);
-
-            m_index[reg] = Target{si, t.name};
-            m_snapshot.push_back(std::move(spec));
-        }
+        e->last_error = res.detail;
     }
+
+    // 原样透传,不包前缀
+    return res;
 }
 
 McpRegistry::Entry* McpRegistry::find_server(const std::string& name)

@@ -5,6 +5,8 @@
             "includePath": [
                 "${workspaceFolder}/include",
                 "${workspaceFolder}/src",
+                "${workspaceFolder}/cli/include",
+                "${workspaceFolder}/cli/src",
                 "D:/third_party/stb",
                 "D:/third_party/openssl-win64-v3.5.8/include",
                 "D:/third_party/nlohmann_json",

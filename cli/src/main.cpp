@@ -1,17 +1,18 @@
+#include <cstddef>
 #include <exception>
 #include <fstream>
 #include <iostream>
 
 #include "agent.hpp"
-#include "cli/command.hpp"
-#include "cli/config.hpp"
-#include "cli/prompts.hpp"
+#include "command.hpp"
 #include "common/encoding.hpp"
 #include "common/log.hpp"
 #include "common/str_util.hpp"
+#include "config.hpp"
 #include "json.hpp"
 #include "llm_client.hpp"
 #include "mcp/mcp_registry.hpp"
+#include "prompts.hpp"
 
 int main()
 {
@@ -49,6 +50,32 @@ int main()
     Agent agent;
     mcp::McpRegistry& registry = mcp::McpRegistry::instance();
     cli::apply(cfg, agent, registry);
+
+    // 装配完立刻把 server 全加载一遍:之后 enable 只是放行缓存,不用等网络。
+    // 串行是刻意的 —— 并发要额外解决 Entry 地址稳定和锁,收益只有启动这几秒
+    if (!cfg.servers.empty())
+    {
+        std::size_t ok = 0;
+        for (const auto& s : registry.list())
+        {
+            if (s.enabled)
+            {
+                std::cout << "正在加载 " << s.name;
+                if (registry.load(s.name))
+                {
+                    ++ok;
+                    std::cout << "-> 加载成功\n";
+                }
+
+                else
+                {
+                    std::cout << "-> 加载失败\n";
+                }
+            }
+        }
+
+        std::cout << "完成 " << ok << "/" << cfg.servers.size() << ",用 /mcp 看详情\n";
+    }
 
     // 系统提示词硬编码在 cli/prompts.hpp,不走配置文件
     Agent::set_system_prompt(cli::prompts::kSystem);

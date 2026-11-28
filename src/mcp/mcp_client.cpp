@@ -16,10 +16,10 @@ namespace
 {
 
 // 单次工具结果上限。MCP 工具可能吐一整页日志,不截断会把上下文撑爆
-constexpr std::size_t kMaxToolText = 32 * 1024;
+constexpr std::size_t kMaxToolText = 128 * 1024;
 
 // 分页硬上限。服务端回 nextCursor 就继续要,但别让一个坏 server 把循环拖死
-constexpr int kMaxToolPages = 20;
+constexpr int kMaxToolPages = 32;
 
 // tools/call 的结果归一化成一段文本。
 // 图片 / 音频不塞 base64 —— 进上下文既没用又贵,只写一句说明。

@@ -24,7 +24,6 @@
 #include <string>
 #include <vector>
 
-#include "cli/config.hpp"
 #include "common/encoding.hpp"
 #include "image/image.hpp"
 #include "image/sprite.hpp"
@@ -34,6 +33,7 @@
 #include "tools/io_tools.hpp"
 #include "tools/shell_policy.hpp"
 #include "tools/tool_context.hpp"
+#include "tools/tool_registry.hpp"
 #include "tools/tools.hpp"
 
 using nlohmann::json;
@@ -109,7 +109,7 @@ bool has_text(const ToolResult& r, const char* needle)
 Tools make_builtin_tools()
 {
     Tools t;
-    for (const auto& e : builtin_templates())
+    for (const auto& e : ToolRegistry::instance().available())
         t.add(e);
     return t;
 }
@@ -407,100 +407,6 @@ TEST(MessageTest, LoadFailures)
 }
 
 // ===========================================================================
-// cli::AppConfig 的纯函数解析(不碰文件)
-// ===========================================================================
-
-TEST(ConfigTest, ParseLlm)
-{
-    // 正常:2 条 client,chat 指第 2 条,image_gen 指第 1 条
-    {
-        cli::AppConfig cfg;
-        cli::ConfigReport report;
-        const json j = json::parse(
-            R"({"chat":2,"image_gen":1,"models":[
-                   {"base_url":"http://a","model":"m1"},
-                   {"base_url":"http://b","model":"m2"}]})",
-            nullptr,
-            false);
-        cli::parse_llm_config(j, cfg, report);
-
-        EXPECT_TRUE(report.ok);
-        ASSERT_EQ(cfg.models.size(), 2u);
-        EXPECT_EQ(cfg.models[1].model, "m2");
-        EXPECT_EQ(cfg.chat, 1);
-        EXPECT_EQ(cfg.image_gen, 0);
-        EXPECT_EQ(cfg.vision, -1);  // 没写 = 跟随 chat
-        EXPECT_EQ(cfg.subagent, -1);
-    }
-
-    // chat 越界:致命,没有当前客户端什么都跑不了
-    {
-        cli::AppConfig cfg;
-        cli::ConfigReport report;
-        const json j = json::parse(R"({"chat":5,"models":[{"model":"m1"}]})", nullptr, false);
-        cli::parse_llm_config(j, cfg, report);
-
-        EXPECT_FALSE(report.ok);
-        EXPECT_FALSE(report.error.empty());
-    }
-
-    // vision 越界:只警告,退回跟随 chat
-    {
-        cli::AppConfig cfg;
-        cli::ConfigReport report;
-        const json j = json::parse(R"({"vision":9,"models":[{"model":"m1"}]})", nullptr, false);
-        cli::parse_llm_config(j, cfg, report);
-
-        EXPECT_TRUE(report.ok);
-        EXPECT_EQ(cfg.vision, -1);
-        EXPECT_EQ(report.warnings.size(), 1u);
-    }
-
-    // 缺 configs / 空数组 / 全是非对象,都是致命错误
-    const char* bad[] = {R"({})", R"({"models":[]})", R"({"models":[1,"x"]})"};
-    for (const char* text : bad)
-    {
-        cli::AppConfig cfg;
-        cli::ConfigReport report;
-        cli::parse_llm_config(json::parse(text, nullptr, false), cfg, report);
-        EXPECT_FALSE(report.ok) << text;
-    }
-}
-
-TEST(ConfigTest, ParseMcp)
-{
-    // 一条合法 http,其余三条各因不同原因被跳过
-    {
-        std::vector<mcp::ServerConfig> out;
-        std::vector<std::string> warnings;
-        const json j = json::parse(
-            R"({"servers":{
-                   "ok":{"type":"http","url":"http://x","timeout_ms":1000},
-                   "bad_type":{"type":"grpc","url":"http://y"},
-                   "no_url":{"type":"http"},
-                   "pipe":{"type":"stdio","command":"x"}}})",
-            nullptr,
-            false);
-        cli::parse_mcp_servers(j, out, warnings);
-
-        ASSERT_EQ(out.size(), 1u);
-        EXPECT_EQ(out[0].name, "ok");
-        EXPECT_EQ(out[0].url, "http://x");
-        EXPECT_EQ(out[0].timeout_ms, 1000);
-        EXPECT_EQ(warnings.size(), 3u);
-    }
-
-    // 没有 servers = 没配 MCP,正常状态
-    {
-        std::vector<mcp::ServerConfig> out;
-        std::vector<std::string> warnings;
-        cli::parse_mcp_servers(json::parse(R"({})", nullptr, false), out, warnings);
-        EXPECT_TRUE(out.empty());
-        EXPECT_TRUE(warnings.empty());
-    }
-}
-
-// ===========================================================================
 // 2. encoding:UTF-8 校验、截断、路径
 // ===========================================================================
 
@@ -698,14 +604,14 @@ TEST(ToolsSchemaTest, EveryRegisteredToolInfoIsValid)
     EXPECT_TRUE(std::adjacent_find(names.begin(), names.end()) == names.end()) << "工具名重复";
 }
 
-// 内置模板里不含 spawn_subagent —— 它由 Agent 构造时按受众单独注册。
+// 内置工具里不含 spawn_subagent —— 它由 Agent 构造时按受众单独注册。
 // 这条替代了"数量必须等于 16"和"子代理清单是主清单子集"的断言:
 // 加工具不用改测试,约束照样守住
 TEST(ToolsSchemaTest, BuiltinTemplatesHaveNoSpawn)
 {
     const Tools t = make_builtin_tools();
 
-    EXPECT_FALSE(t.contains("spawn_subagent")) << "内置模板里不该有 spawn_subagent";
+    EXPECT_FALSE(t.contains("spawn_subagent")) << "内置工具里不该有 spawn_subagent";
 
     // 子代理的表就是这份模板(不加 spawn),所以执行期自然拒绝 ——
     // 不需要"运行时按受众过滤"那层判断

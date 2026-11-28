@@ -1,4 +1,4 @@
-#include "cli/config.hpp"
+#include "config.hpp"
 
 #include <filesystem>
 #include <fstream>

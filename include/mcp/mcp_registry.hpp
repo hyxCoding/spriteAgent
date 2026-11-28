@@ -1,13 +1,12 @@
 #pragma once
 
-#include <cstdint>
-#include <map>
+#include <cstddef>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
 #include "common/result.hpp"
-#include "common/tool_spec.hpp"
 #include "mcp/mcp_types.hpp"
 #include "tools/tool_def.hpp"
 
@@ -16,15 +15,23 @@ namespace mcp
 
 class McpClient;
 
-// 全局 MCP 仓库。子代理是 run_subagent 里现场造出来的,传引用不现实,所以用单例。
-// 它和 Tools 不同:Tools 是"每个 Agent 一张表",这里管进程内唯一的连接池。
+// 全局 MCP 仓库。子代理是现场造出来的,传引用不现实,所以用单例。
+// 和 Tools 不同:Tools 是"每个 Agent 一张表",这里管进程内唯一的连接池。
 //
-// 约定:snapshot() / tool_entries() 是唯一可能阻塞的读操作,
-// 只在有 server 变脏(enable/disable/首次装配)时才连网。
-// 调用方应在建工具表时调一次,不要在工具循环里反复调。
+// 只有两个真相:Entry::tools 是"加载了什么",cfg.enabled 是"放不放行"。
+// tool_entries() 是纯函数,现拼现给,没有聚合缓存也没有脏标记。
 class McpRegistry
 {
    public:
+    struct Info
+    {
+        std::string name;
+        bool enabled = false;
+        ConnState state = ConnState::Idle;
+        std::size_t tools = 0;
+        std::string error;
+    };
+
     static McpRegistry& instance();
 
     McpRegistry(const McpRegistry&) = delete;
@@ -32,74 +39,58 @@ class McpRegistry
 
     ~McpRegistry();
 
-    // 用已解析的配置整体替换 server 列表:关旧连接、清缓存、++revision,再建新 client。
-    // 配置从哪来不归这里管 —— 由 cli 层读文件后调本函数
+    // 只建 Entry,不连网
     void set_servers(std::vector<ServerConfig> servers);
 
+    // 新增/修改都会立刻 reload 那一个;新加的默认停用,修改沿用原开关
+    bool add_server(ServerConfig server);
+    bool remove_server(const std::string& name);
+    bool update_server(const std::string& name, ServerConfig server);
+
+    // 只改开关,不碰连接也不碰 tools 缓存
     bool enable(const std::string& name);
     bool disable(const std::string& name);
 
-    // 当前所有 MCP 工具。revision 没变时直接返回缓存
-    const std::vector<ToolSpec>& snapshot();
+    // 没加载过才拉,加载过直接返回 true
+    bool load(const std::string& name);
 
-    // 当前所有 MCP 工具的定义,可直接加进任意 Tools 实例。
-    // revision 没变时返回同一份缓存,各 Agent 共享同一批 ToolEntry。
-    //
-    // 每个 entry 的执行体只捕获注册名,调用时走 call():server 停用后
-    // 注册名查不到,自然返回失败。不捕获 client 指针,因为那些 client 归本类所有
-    const std::vector<std::shared_ptr<const ToolEntry>>& tool_entries();
+    // 强制重拉。无视 enabled —— 停用的也要先缓存好。
+    // 失败返回 false,原因见 list() 的 error
+    bool reload(const std::string& name);
 
-    // 工具集的版本号。变了就说明该重建 Tools 表
-    std::uint64_t revision() const
-    {
-        return m_revision;
-    }
+    // 当前可用工具,现拼。停用的、没加载成功的、连接挂了的都不进来
+    std::vector<std::shared_ptr<const ToolEntry>> tool_entries() const;
 
-    // 按注册名调用。未命中 / server 不可用都返回失败,
-    // detail 不带 "错误:" 前缀,由 Agent 统一加
-    Result<std::string> call(const std::string& registered, const std::string& args);
-
-    std::vector<std::string> names() const;
-    ConnState state(const std::string& name) const;
-    std::string last_error(const std::string& name) const;
-    std::size_t tool_count(const std::string& name) const;
+    // 给 /mcp 列表用:名字、开关、连接状态、工具数、错误,一次取齐
+    std::vector<Info> list() const;
 
    private:
     McpRegistry() = default;
-
-    // 注册名 -> 该用哪个 server 的哪个原名去调
-    struct Target
-    {
-        std::size_t server = 0;
-        std::string tool;
-    };
 
     struct Entry
     {
         ServerConfig cfg;
         std::unique_ptr<McpClient> client;
-        std::vector<ToolDef> tools;
+
+        // nullopt = 还没加载成功;空 vector = 加载过,但这个 server 没工具
+        std::optional<std::vector<ToolDef>> tools;
         std::string last_error;
     };
 
-    void close_all();
-    // revision 变了才重建两批缓存,两个缓存共用同一个版本号
-    void ensure_built();
-    void rebuild_snapshot();
-    void rebuild_entries();
+    // 建 Entry。接 stdio 时在这里按 cfg.kind 分派
+    static Entry make_entry(ServerConfig cfg);
+
+    // enable/disable 共用
+    bool set_enabled(const std::string& name, bool on);
+
+    // detail 不带"错误:"前缀,由 Agent 统一加
+    Result<std::string>
+    call(const std::string& server, const std::string& tool, const std::string& args);
 
     Entry* find_server(const std::string& name);
     const Entry* find_server(const std::string& name) const;
 
     std::vector<Entry> m_servers;
-    std::vector<ToolSpec> m_snapshot;
-    std::vector<std::shared_ptr<const ToolEntry>> m_entries;
-    std::map<std::string, Target> m_index;
-
-    // 所有改变工具集的写操作都 ++m_revision,
-    // ensure_built() 发现和 m_built_revision 不等才重建
-    std::uint64_t m_revision = 1;
-    std::uint64_t m_built_revision = 0;
 };
 
 }  // namespace mcp

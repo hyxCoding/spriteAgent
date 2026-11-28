@@ -13,13 +13,9 @@ struct ToolContext;
 
 using ToolInfos = std::vector<ToolSpec>;
 
-// 一个 Agent 手里的工具表。
-//
-// 不是单例:每个 Agent 各持一份,内容可以不同(主代理多一个 spawn_subagent),
-// MCP 刷新时各实例各自重建。
-//
-// 表里存 shared_ptr<const ToolEntry> —— 工具定义是不可变模板,多实例共享同一份;
-// MCP 那批每次刷新产出新的一批,旧的由尚未重建的实例继续持有。
+// 一次 run 用的工具表:只负责存和查,不知道工具从哪来。
+// 内置的由 ToolRegistry 给,MCP 的由 McpRegistry 给,拼装是 Agent 的事。
+// 表里存 shared_ptr<const ToolEntry> —— 工具定义是不可变模板,多实例共享同一份。
 class Tools
 {
    public:
@@ -50,9 +46,3 @@ class Tools
    private:
     std::map<std::string, std::shared_ptr<const ToolEntry>> m_tools;
 };
-
-// 全部内置工具的模板。第一次调用时构造,之后一直返回同一份,
-// 所有 Tools 实例共享这十几个 shared_ptr。
-//
-// 不含 spawn_subagent:它要跑一个 Agent,由 Agent 构造时单独注册
-const std::vector<std::shared_ptr<const ToolEntry>>& builtin_templates();

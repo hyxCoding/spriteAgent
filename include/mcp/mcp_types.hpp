@@ -15,11 +15,11 @@ enum class TransportKind
     Stdio,  // 起子进程(以后加,配置字段已预留)
 };
 
-// 一个 server 的连接状态。Failed 不会自动重试,要 /mcp enable
+// 连接状态。Failed 不自动重试,要 /mcp reload。
+// 开关是另一回事:停用的照样连着、照样缓存,只是不进工具表
 enum class ConnState
 {
-    Disabled,    // 配置里 enabled=false
-    Idle,        // 已配置,还没连(懒连接)
+    Idle,        // 已配置,还没连
     Connecting,  // 正在 initialize
     Ready,       // 可用
     Failed,      // 连不上或中途挂了
@@ -29,8 +29,6 @@ inline const char* to_string(ConnState s)
 {
     switch (s)
     {
-    case ConnState::Disabled:
-        return "disabled";
     case ConnState::Idle:
         return "idle";
     case ConnState::Connecting:
@@ -49,7 +47,7 @@ struct ServerConfig
     TransportKind kind = TransportKind::Http;
     std::string url;
     std::vector<std::pair<std::string, std::string>> headers;  // 原样发,Authorization 放这
-    bool enabled = true;
+    bool enabled = false;
     int timeout_ms = 60000;
 
     // ---------- stdio 预留 ----------

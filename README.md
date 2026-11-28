@@ -40,7 +40,7 @@ ctest --preset debug
 
 | 文件 | 必需 | 内容 |
 | --- | --- | --- |
-| `config.json` | 是 | 模型列表与 MCP server。系统提示词硬编码在 `include/cli/prompts.hpp` |
+| `config.json` | 是 | 模型列表与 MCP server。系统提示词硬编码在 `cli/include/prompts.hpp` |
 
 ### config.json
 
@@ -75,7 +75,7 @@ ctest --preset debug
 ```
 
 - `llm` 段必需;`mcp` 段可省,省了就是不启用 MCP。
-- `chat` 指定主对话用第几条(从 1 开始),运行期用 `/switch_model` 切换。
+- `chat` 指定主对话用第几条(从 1 开始),运行期用 `/model` 切换。
 - `vision` / `image_gen` / `subagent` 同理,不写就跟随 `chat`。
   **生图必须显式写 `image_gen`**,否则会用对话模型去生图。
 - `context` 单位是 token(默认 131072),`compact_ratio` 是压缩触发比例。
@@ -88,23 +88,30 @@ ctest --preset debug
 
 `type` 目前只实现 `http`(Streamable HTTP);`stdio` 的字段已能解析,传输尚未接入。
 工具以 `mcp__<server>__<tool>` 的名字注册给模型。
+`set_servers` 只建连接对象、不连网,。由调用方调 `load()` 来加载;
+`enable` / `disable` 只决定这批工具
+进不进模型可见的表。连不上或中途断掉的用 `/mcp reload [名字]` 重试。
 
 ### 系统提示词
 
-硬编码在 `include/cli/prompts.hpp`(`kSystem` / `kSubagent`),改它要重新编译。
+硬编码在 `cli/include/prompts.hpp`(`kSystem` / `kSubagent`),改它要重新编译。
 
 ## 命令
 
 | 命令 | 说明 |
 | --- | --- |
-| `/help` | 帮助 |
-| `/list` | 列出全部模型及序号 |
-| `/switch_model <序号>` | 切换模型 |
-| `/switch_conversation <路径>` | 用文件里的对话替换当前上下文 |
-| `/save_conversation <路径>` | 保存当前上下文 |
-| `/clear_context` | 清空上下文 |
+| `/?` | 帮助 |
+| `/models` | 列出全部模型及序号 |
+| `/model <序号>` | 切换模型 |
+| `/load <路径>` | 用文件里的对话替换当前上下文 |
+| `/save <路径>` | 保存当前上下文 |
+| `/clear` | 清空上下文 |
 | `/mcp` | 查看 server 状态与工具数 |
-| `/mcp reload` / `tools` / `enable\|disable <名字>` | MCP 管理 |
+| `/mcp on\|off <名字>` | 启用 / 停用某个 server(不重连) |
+| `/mcp reload [名字]` | 重连并重拉工具列表 |
+| `/mcp tools` | 列出已注入的 MCP 工具名 |
+| `/tools` | 列出内置工具及开关 |
+| `/tools on\|off <名字>` | 启用 / 停用某个内置工具 |
 | `/exit` | 退出 |
 
 ## 内置工具
@@ -116,9 +123,10 @@ ctest --preset debug
 | Shell | `run_shell` |
 | 图像 | `image_info`、`image_crop`、`image_resize`、`image_trim`、`image_stitch`、`image_register_bounds` |
 | 多模态 | `recognize_image`、`generate_image` |
-| 代理 | `spawn_subagent`(仅主代理) |
+| 代理 | `spawn_subagent`(仅主代理,不受 `/tools` 管) |
 
 图像编辑类工具省略 `out_path` 就覆盖原图;写盘走「临时文件 → 删旧 → 改名」,失败时原图仍在。
+用 `/tools` 查看当前开关,`/tools off <名字>` 关掉后下一轮不再发给模型。
 
 ## 目录
 
@@ -132,6 +140,9 @@ include/
   mcp/       MCP 客户端与注册表
   agent.hpp  Agent 与上下文压缩
 src/         与 include/ 对应的实现;adapter/openai 下是协议编解码
+cli/         基于核心层的cli程序
+  include/      cli 的头文件
+  src/          实现与 main.cpp
 tests/       googletest 单元测试
 docs/        架构与设计决策
 ```

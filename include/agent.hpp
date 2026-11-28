@@ -1,7 +1,6 @@
 #pragma once
 
 #include <atomic>
-#include <cstdint>
 #include <functional>
 #include <json_fwd.hpp>
 #include <memory>
@@ -117,7 +116,7 @@ class Agent
     // 把选定范围之前的内容交给当前模型压成摘要
     void compact_context(std::vector<msg::Message>& msgs);
 
-    // 重建工具表:内置模板 + MCP 当前快照 + (仅主代理)spawn_subagent。
+    // 重建工具表:ToolRegistry 的可用内置工具 + MCP 当前快照 + (仅主代理)spawn_subagent。
     // 整表重建而不是增量增删,server 停用后它的工具自然消失
     void refresh_tools();
 
@@ -146,8 +145,7 @@ class Agent
 
     // 工具表归 Agent 自己所有。子代理那份构造时就不含 spawn_subagent
     Tools m_tools;
-    ToolInfos m_tool_infos;            // get_tools() 的结果,refresh 时算一次
-    std::uint64_t m_mcp_revision = 0;  // 建表时 MCP 的版本号
+    ToolInfos m_tool_infos;  // get_tools() 的结果,refresh 时算一次
 
     // ---------- 工具运行时配置 ----------
     // 三个外部模型的覆盖值。nullopt = 跟随当前对话客户端

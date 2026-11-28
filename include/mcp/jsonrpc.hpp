@@ -26,7 +26,10 @@ inline nlohmann::json make_notification(const std::string& method, const nlohman
     return j;
 }
 
-// 带 result 或 error、且没有 method 的才是响应
+// 带 result 或 error、且没有 method 的才是响应。
+// 服务端发来的通知(tools/list_changed 之类)和反向请求(采样 / roots / elicitation)
+// 都带 method,一律不当响应,由调用方丢弃 —— 本项目 capabilities 是空的,
+// 真发来也不回
 inline bool is_response(const nlohmann::json& j)
 {
     return j.is_object() && j.contains("id") && !j.contains("method")
@@ -36,19 +39,6 @@ inline bool is_response(const nlohmann::json& j)
 inline bool is_error_response(const nlohmann::json& j)
 {
     return is_response(j) && j.contains("error");
-}
-
-// 通知:有 method 没 id。服务端会发 tools/list_changed 这类,读到要跳过
-inline bool is_notification(const nlohmann::json& j)
-{
-    return j.is_object() && j.contains("method") && !j.contains("id");
-}
-
-// 服务端反向请求(采样 / roots / elicitation):有 method 也有 id。
-// 本项目 capabilities 是空的,真发来就丢掉,不回也不处理
-inline bool is_server_request(const nlohmann::json& j)
-{
-    return j.is_object() && j.contains("method") && j.contains("id");
 }
 
 // 响应里的 id 转成 int。缺失 / 不是整数 / 越界返回 -1

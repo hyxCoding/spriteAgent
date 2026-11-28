@@ -66,13 +66,21 @@ HTTP 与将来的 stdio 共用同一套会话逻辑,加传输只多一个 `.cpp`
 JSON-RPC 的 error 是「协议层成功、业务层失败」,和网络超时不是一类东西,
 混进同一个 `Result` 就分不清该重试还是该报错。
 
-**工具集用 `revision` 驱动缓存。**
-`snapshot()` / `tool_entries()` 可能连网,必须只在建表时调一次。
-版本号不变就返回同一批 `ToolEntry`,各 Agent 共享。
+**加载与组装分开:reload 连网,tool_entries 现拼。**
+`load()` 是「没加载过才拉」,`reload()` 是强制重拉,两者是唯一连网的地方。
+`tool_entries()` 是纯函数:按 `enabled` 过滤、剔除连接挂掉的,现拼现给。
+不缓存聚合结果,也就不需要 `changed` / `m_structure` 这类脏标记 ——
+手工维护的差分状态一定会漏(曾经漏过两处:reload 清位、调用失败不置脏)。
+组装成本是几十个 `shared_ptr` 拷贝,一轮一次,可以忽略。
 
-**entry 只捕获注册名,不捕获 client 指针。**
-server 停用或 reload 后名字查不到,自然返回失败。捕获指针会绕过这层判断,
-打到已脱管的连接上。
+**enable / disable 只翻开关。**
+不重连、不丢缓存,只决定这批工具进不进表。
+Failed 的 server 用 `/mcp reload` 恢复。
+
+**entry 只捕获 server 名和工具原名,不捕获 client 指针。**
+server 停用后按名查不到,自然返回失败。捕获指针会绕过这层判断,
+打到已脱管的连接上。注册名只是给模型看的,不参与路由,
+所以 server 增删不会让已有工具指向错人(早先用下标做 Target,删一个就得清索引)。
 
 ## 上下文
 
