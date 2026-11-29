@@ -461,7 +461,7 @@ jobs:
                   "curl-8.23.0"
           # SQLiteCpp 的 tag 不带 v 前缀。包内自带 sqlite3/sqlite3.c,
           # 和 curl 一样从源码编,所以要完整源码包
-          Get-Dep "https://github.com/SQLiteCpp/SQLiteCpp/archive/refs/tags/3.4.0.zip" `
+          Get-Dep "https://github.com/SRombauts/SQLiteCpp/archive/refs/tags/3.4.0.zip" `
                   "SQLiteCpp-3.4.0"
           Write-Host "archives 就绪"
 
