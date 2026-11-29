@@ -203,11 +203,9 @@ void Agent::compact_context(std::vector<msg::Message>& msgs)
 
 Agent::Agent(bool is_subagent) : m_usage(0)
 {
-    // 子代理和主代理只差两个值
     m_isSubagent = is_subagent;
-    m_max_turns = is_subagent ? 20 : 200;
+    m_max_turns = is_subagent ? 50 : 200;
 
-    // 工具表按受众建好:子代理那份天然不含 spawn_subagent
     refresh_tools();
 }
 
@@ -286,6 +284,7 @@ ToolResult Agent::run_subagent(const std::string& argument, ToolContext& ctx)
         return tool_fail("没有配置子代理的系统提示词");
 
     Agent sub(/*is_subagent=*/true);
+    sub.m_cancelled = m_cancelled;
     sub.add_client(ctx.subagent_client);
     sub.set_tool_depth(ctx.depth + 1);
 
@@ -293,6 +292,12 @@ ToolResult Agent::run_subagent(const std::string& argument, ToolContext& ctx)
     sub.set_subagent_client(ctx.subagent_client);
     sub.set_vision_client(ctx.vision_client);
     sub.set_image_gen_client(ctx.image_gen_client);
+
+    // 交互能力也要继承,否则子代理调 ask_user 会被判"当前环境不支持",
+    // shell 的确认闸门漏了则会让子代理静默拒绝所有要确认的命令
+    sub.set_ask_handler(ctx.ask);
+    sub.set_summary_handler(ctx.summary);
+    sub.set_shell_ask_handler(ctx.shell_ask);
 
     const std::string result = sub.run(task);  // 阻塞到子代理跑完
     if (result.empty())
@@ -313,15 +318,22 @@ ToolContext Agent::make_tool_context()
     ctx.image_gen_client = m_image_gen_client.value_or(current);
 
     ctx.depth = m_tool_depth;
-    ctx.cancelled = &m_cancelled;
+    ctx.cancelled = m_cancelled.get();  // 工具只读这一个 bool,不需要持有 shared_ptr
+
+    // 交互回调跟着 Agent 走,子代理那份由 run_subagent 显式继承
+    ctx.ask = m_ask;
+    ctx.summary = m_summary;
+    ctx.shell_ask = m_shell_ask;
 
     return ctx;
 }
 
 std::string Agent::run(const std::string& user_input)
 {
+    // 主代理在每轮开头清掉上一轮的取消
+    if (!m_isSubagent)
+        m_cancelled->store(false);
     m_turn_ok = false;
-
     if (m_clients.empty())
         return "当前无可用代理";
 
@@ -344,6 +356,9 @@ std::string Agent::run(const std::string& user_input)
 
     for (int turn = 0; turn < m_max_turns; ++turn)
     {
+        if (m_cancelled->load())
+            return "用户已取消本轮操作";
+
         // 0) 压缩上下文
         if (needCompaction())
         {

@@ -7,6 +7,7 @@
 
 #include "tools/calculator.hpp"
 #include "tools/image_tool.hpp"
+#include "tools/interaction_tool.hpp"
 #include "tools/io_tools.hpp"
 #include "tools/shell_tool.hpp"
 
@@ -126,7 +127,8 @@ std::vector<std::shared_ptr<const ToolEntry>> make_builtin_entries()
         "在本机执行一条命令,返回合并后的输出和退出码。Windows 走 cmd /c,Linux/macOS 走 /bin/sh "
         "-c",
         R"({"type":"object","properties":{"cmd":{"type":"string","description":"要执行的完整命令行"},"timeout_ms":{"type":"integer","description":"超时毫秒数,默认 30000,范围 1000-600000"}},"required":["cmd"]})",
-        [](const std::string& argument, ToolContext&) { return shell_tool().execute(argument); }));
+        [](const std::string& argument, ToolContext& ctx)
+        { return shell_tool().execute(argument, ctx); }));
 
     // 文件读写:优先于 run_shell,避免拼 echo / 重定向带来的转义问题
     out.push_back(make_entry(
@@ -151,6 +153,24 @@ std::vector<std::shared_ptr<const ToolEntry>> make_builtin_entries()
         "必须与文件内容完全一致(含缩进和换行),默认要求唯一匹配",
         R"({"type":"object","properties":{"path":{"type":"string","description":"文件路径"},"old_text":{"type":"string","description":"要被替换的原文片段,必须与文件内容完全一致"},"new_text":{"type":"string","description":"替换后的新内容,留空表示删除"},"replace_all":{"type":"boolean","description":"true 表示替换所有匹配处,默认 false表示 要求唯一匹配"}},"required":["path","old_text","new_text"]})",
         plain(IO::tool_edit_file)));
+
+    // ---------- 交互 ----------
+    // 一个阻塞等用户输入,一个只做显示;回调由上层注入,没装就返回失败
+    out.push_back(make_entry(
+        "ask_user",
+        "向用户提问并等他的回答,"
+        "答案会作为工具结果返回。缺关键信息、或要在几种方案里选一个的时候用它;"
+        "能从上下文推断的不要问。"
+        "提供的options要能引导用户,用户的回答可以是自定义的,不一定基于所提供options",
+        R"({"type":"object","properties":{"question":{"type":"string","description":"要用户决定什么,一句话说清"},"options":{"type":"array","items":{"type":"string"},"maxItems":4,"description":"候选答案,最多 4 个"},"multiple":{"type":"boolean","description":"true 表示允许多选,默认 false"}},"required":["question"]})",
+        InteractionTool::ask_user));
+
+    out.push_back(make_entry(
+        "report_summary",
+        "把一个阶段的结论展示给用户,让长任务中间有可读的节点;"
+        "每个关键阶段结束后用一次,不要拿它代替最终回答",
+        R"({"type":"object","properties":{"body":{"type":"string","description":"用一句话总结当前进度,20至40字左右"}},"required":["body"]})",
+        InteractionTool::report_summary));
 
     return out;
 }

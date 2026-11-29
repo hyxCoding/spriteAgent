@@ -2,9 +2,31 @@
 
 #include <atomic>
 #include <chrono>
+#include <functional>
 #include <optional>
+#include <string>
+#include <vector>
 
 #include "llm_client.hpp"
+
+// ---------- 交互工具的回调契约 ----------
+// 终端 IO 在上层,这里只约定传什么、拿回什么;回调为空 = 不支持交互
+
+struct AskRequest
+{
+    std::string question;
+    std::vector<std::string> options;  // 最多 4 个;空 = 纯自由回答
+    bool multiple = false;             // true = 允许多选
+};
+
+// 返回用户的原始输入。空串 = 没答(回车 / EOF)
+using AskHandler = std::function<std::string(const AskRequest&)>;
+
+// 阶段总结:只显示,不落库
+using SummaryHandler = std::function<void(const std::string&)>;
+
+// shell 的确认闸门:参数是完整命令行,返回 true 才执行。空 = 一律拒绝
+using ShellAskHandler = std::function<bool(const std::string& cmd)>;
 
 // 一次工具调用的环境。由 Agent 在每轮 run 开始时造一份,随 execute 传下去。
 //
@@ -25,6 +47,11 @@ struct ToolContext
     // 工具不许在"已取消 / 已超时"之后还产生副作用
     std::optional<std::chrono::steady_clock::time_point> deadline;
     std::atomic<bool>* cancelled = nullptr;
+
+    // 工具回调。子代理那份由 run_subagent 从父代理继承,所以两层都能问用户
+    AskHandler ask;
+    SummaryHandler summary;
+    ShellAskHandler shell_ask;
 
     // 已过截止时间。没设 deadline 时永远 false
     bool out_of_time() const

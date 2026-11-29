@@ -67,6 +67,7 @@ class HistoryDb
     // 改标题。不动 updated_at,改标题不该把会话顶到列表最前面
     Result<bool> set_title(std::int64_t session_id, const std::string& title);
 
+    // 返回是否真的删掉了一行。turns 和上下文靠外键级联带走
     Result<bool> remove_session(std::int64_t session_id);
 
     // ---------- 一轮 ----------

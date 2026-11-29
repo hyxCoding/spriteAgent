@@ -112,7 +112,11 @@ ctest --preset debug
 | `/sessions` | 列出历史会话 |
 | `/resume <id>` | 切到某个会话,打印历史并恢复上下文 |
 | `/new` | 开新会话,清空当前上下文 |
+| `/delete <id>` | 删除某个会话(不可恢复) |
 | `/exit` | 退出 |
+
+运行中按 Ctrl-C 取消当前这一轮:已完成的工具副作用不回退,这一轮的 QA 不落库、
+上下文整份回滚。提示符处按 Ctrl-C 直接退出进程。
 
 ## 内置工具
 
@@ -123,6 +127,7 @@ ctest --preset debug
 | Shell | `run_shell` |
 | 图像 | `image_info`、`image_crop`、`image_resize`、`image_trim`、`image_stitch`、`image_register_bounds` |
 | 多模态 | `recognize_image`、`generate_image` |
+| 交互 | `ask_user`、`report_summary`(靠上层注入) |
 | 代理 | `spawn_subagent`(仅主代理,不受 `/tools` 管) |
 
 图像编辑类工具省略 `out_path` 就覆盖原图;写盘走「临时文件 → 删旧 → 改名」,失败时原图仍在。

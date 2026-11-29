@@ -522,13 +522,13 @@ ToolResult ImageTool::generate_image(const std::string& argument, const ToolCont
         return tool_fail(res.err, "生图请求失败: " + res.detail);
     }
 
-    if (res.value.images.empty())
+    if (res.value.image.empty())
     {
         return tool_fail("生图响应里没有图片");
     }
 
     // 适配层已经按配置把 url 下载成字节、或把 base64 解好码,这里拿到的是能直接落盘的内容
-    std::string bytes = std::move(res.value.images.front());
+    std::string bytes = std::move(res.value.image);
 
     // 认不出格式就不写盘 —— 那大概率不是图片,存下去只会变成垃圾文件
     const std::string real = image_format::sniff(bytes);

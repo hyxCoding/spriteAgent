@@ -5,6 +5,7 @@
 #include <utility>
 
 #include "common/json_util.hpp"
+#include "tools/tool_context.hpp"
 
 using json = nlohmann::json;
 
@@ -46,7 +47,7 @@ ShellTool::ShellTool(ProcessRunner& runner, ShellPolicy policy)
 {
 }
 
-ToolResult ShellTool::execute(const std::string& argument) const
+ToolResult ShellTool::execute(const std::string& argument, ToolContext& ctx) const
 {
     json j;
     if (!json_util::as_object(argument, j))
@@ -71,12 +72,25 @@ ToolResult ShellTool::execute(const std::string& argument) const
         // 2) 执行
         result = m_runner.run(cmd, timeout_ms);
     }
+
+    else if (verdict == ShellVerdict::Ask)
+    {
+        // 没装回调就是拒绝 —— 宁可少执行,不可默认放行
+        if (ctx.shell_ask && ctx.shell_ask(cmd))
+        {
+            result = m_runner.run(cmd, timeout_ms);
+        }
+        else
+        {
+            result.denied = true;
+            result.out = "命令被用户拒绝,未执行:" + cmd;
+        }
+    }
+
     else
     {
         result.denied = true;
-        result.out = (verdict == ShellVerdict::Deny)
-                         ? "命令被安全策略拒绝,未执行:" + cmd
-                         : "命令需要用户确认,当前未接入交互确认,已拒绝:" + cmd;
+        result.out = "命令被安全策略拒绝,未执行:" + cmd;
     }
 
     // 3) 结果回填成文本 + 退出码

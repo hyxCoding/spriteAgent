@@ -60,6 +60,7 @@ add_library(spriteAgent_core STATIC
     src/tools/calculator.cpp
     src/tools/io_tools.cpp
     src/tools/image_tool.cpp
+    src/tools/interaction_tool.cpp
     src/tools/process_runner.cpp
     src/tools/shell_policy.cpp
     src/tools/shell_tool.cpp

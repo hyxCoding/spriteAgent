@@ -1,8 +1,15 @@
+#include <atomic>
+#include <csignal>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <exception>
 #include <fstream>
 #include <iostream>
+
+#ifndef _WIN32
+#include <unistd.h>
+#endif
 
 #include "agent.hpp"
 #include "command.hpp"
@@ -15,6 +22,83 @@
 #include "llm_client.hpp"
 #include "mcp/mcp_registry.hpp"
 #include "prompts.hpp"
+#include "tools/tool_context.hpp"
+
+namespace
+{
+
+// ---------- Ctrl-C ----------
+// 用 std::signal 而不是 SetConsoleCtrlHandler:CRT 会把 Ctrl-C 翻成 SIGINT,
+// 处理器跑在另开的线程里,返回后回到被打断的地方 —— 两个平台行为一致。
+// 处理器里只碰一个 atomic 和一次输出
+std::atomic<bool> g_running{false};  // 是否正在跑一轮
+Agent* g_agent = nullptr;
+
+void on_sigint(int)
+{
+    // 提示符处按 Ctrl-C 就是要退出:恢复默认处理再发一次,效果等于没装过处理器
+    if (g_agent == nullptr || !g_running.load())
+    {
+        std::signal(SIGINT, SIG_DFL);
+        std::raise(SIGINT);
+        return;
+    }
+
+    // 只置位。真正的退出点由 Agent 的循环和工具入口去看,
+    // 信号处理器里不碰任何有状态的代码
+    g_agent->stop();
+
+    // 模型请求可能要等几十秒,不给回显用户会以为没按上。
+    // 信号上下文里只有 write 是安全的,所以 Windows 之外不走 stdio
+#ifdef _WIN32
+    std::fputs("\n[取消] 正在停止当前轮...\n", stderr);
+#else
+    constexpr char msg[] = "\n[取消] 正在停止当前轮...\n";
+    (void)!::write(STDERR_FILENO, msg, sizeof(msg) - 1);
+#endif
+}
+
+// 标出"正在跑一轮",处理器据此决定取消还是退出。异常路径也要复位,所以用 RAII
+struct RunningScope
+{
+    RunningScope()
+    {
+        g_running = true;
+    }
+    ~RunningScope()
+    {
+        g_running = false;
+    }
+};
+
+// ---------- 交互工具 ----------
+
+// 模型提问。回答原样交给模型:编号到选项的映射它自己对着 options 做,
+// 这里只负责显示和读一行。回车 / EOF 返回空串,工具会当成"用户没答"
+std::string ask_user(const AskRequest& req)
+{
+    std::cout << "\n[询问] " << req.question << "\n";
+    for (std::size_t i = 0; i < req.options.size(); ++i)
+    {
+        std::cout << "  " << i + 1 << ") " << req.options[i] << "\n";
+    }
+
+    std::cout << "回答: " << std::flush;
+    std::string line;
+    if (!encoding::read_line(line))
+        return {};
+    return line;
+}
+
+// 阶段总结:上下各一条线把正文框住,多行正文才看得出边界
+void show_summary(const std::string& body)
+{
+    std::cout << "\n--- 阶段总结 " << std::string(28, '-') << "\n"
+              << body << "\n"
+              << std::string(41, '-') << "\n";
+}
+
+}  // namespace
 
 int main()
 {
@@ -52,6 +136,10 @@ int main()
     Agent agent;
     mcp::McpRegistry& registry = mcp::McpRegistry::instance();
     cli::apply(cfg, agent, registry);
+
+    // 处理器要能碰到 agent,所以先挂指针再装处理器。晚于此的 Ctrl-C 一律当退出
+    g_agent = &agent;
+    std::signal(SIGINT, on_sigint);
 
     // 会话库。打不开就退化成不落库 —— 存储问题不该挡住对话
     db::HistoryDb history;
@@ -91,6 +179,24 @@ int main()
     // 系统提示词硬编码在 cli/prompts.hpp,不走配置文件
     Agent::set_system_prompt(cli::prompts::kSystem);
     Agent::set_subagent_system_prompt(cli::prompts::kSubagent);
+
+    // shell 命令命中"要确认"的策略时在这里问。回车直接确认会误放行,
+    // 所以只有明确回 y 才算同意,EOF 也算拒绝
+    agent.set_shell_ask_handler(
+        [](const std::string& cmd)
+        {
+            std::cout << "\n[确认] 模型要执行这条命令:\n  " << cmd << "\n允许执行? [y/N] "
+                      << std::flush;
+
+            std::string line;
+            if (!encoding::read_line(line))
+                return false;
+            return !line.empty() && (line[0] == 'y' || line[0] == 'Y');
+        });
+
+    // 交互工具:模型要问用户、或要汇报阶段总结时走这两个
+    agent.set_ask_handler(ask_user);
+    agent.set_summary_handler(show_summary);
 
     // 思考过程:边生成边显示。SSE 分块会把多字节字符切开,攒够一个完整字符才输出,
     // 半截留在 pending 里等下一段 —— 直接打出去控制台上就是乱码
@@ -155,6 +261,8 @@ int main()
             // 失败要整轮回滚:压缩会改变上下文长度,所以留整份快照而不是记 size
             std::vector<msg::Message> before = agent.context();
 
+            // 从这之后 Ctrl-C 是"取消这一轮",不是退出进程
+            RunningScope running;
             auto reply = agent.run(input);
 
             if (reasoning_open)

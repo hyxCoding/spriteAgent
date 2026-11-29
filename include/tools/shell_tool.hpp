@@ -6,6 +6,8 @@
 #include "tools/shell_policy.hpp"
 #include "tools/tool_result.hpp"
 
+struct ToolContext;
+
 // 组合层:先问策略,再交给 ProcessRunner 执行,最后把结果拼成给模型看的文本
 class ShellTool
 {
@@ -14,8 +16,8 @@ class ShellTool
     ShellTool(ProcessRunner& runner, ShellPolicy policy);
 
     // {"cmd":"命令行","timeout_ms":30000} -> 合并输出 + 退出码;
-    // 被拒 / 超时返回失败的 Result
-    ToolResult execute(const std::string& argument) const;
+    // 被拒 / 超时返回失败的 Result。要确认的命令走 ctx.shell_ask
+    ToolResult execute(const std::string& argument, ToolContext& ctx) const;
 
    private:
     ProcessRunner& m_runner;

@@ -83,7 +83,7 @@ struct ImageGenRequest
 
 struct ImageGenResponse
 {
-    std::vector<std::string> images;  // 每张图的原始字节,已解码、已下载
+    std::string image;  // 原始字节,已解码、已下载
     Usage usage;
 };
 

@@ -173,8 +173,7 @@ Result<bool> db::HistoryDb::remove_session(std::int64_t session_id)
             // 依赖 open 时打开的 foreign_keys
             SQLite::Statement del(m_impl->handle(), "DELETE FROM sessions WHERE id = ?");
             del.bind(1, session_id);
-            del.exec();
-            return true;
+            return del.exec() > 0;  // false = 没有这个 id
         });
 }
 

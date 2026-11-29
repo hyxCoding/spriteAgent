@@ -31,6 +31,7 @@
 #include "message/codec.hpp"
 #include "message/message.hpp"
 #include "tools/image_tool.hpp"
+#include "tools/interaction_tool.hpp"
 #include "tools/io_tools.hpp"
 #include "tools/shell_policy.hpp"
 #include "tools/tool_context.hpp"
@@ -1064,4 +1065,110 @@ TEST(ImageToolArgsTest, Validation)
         EXPECT_NE(ok.find("16x8"), std::string::npos) << ok;
         EXPECT_TRUE(std::filesystem::exists(encoding::to_path(out)));
     }
+}
+
+// ===========================================================================
+// 9. interaction_tool:回调注入与参数校验
+//
+// 这两个工具的终端部分由上层回调提供,所以塞一个假回调就能把整条链路跑通,
+// 不需要控制台,也不依赖 CLI。
+// ===========================================================================
+
+TEST(InteractionTest, AskUserPassesRequestToHandler)
+{
+    AskRequest got;
+    ToolContext ctx;
+    ctx.ask = [&got](const AskRequest& req)
+    {
+        got = req;
+        return std::string("Godot");
+    };
+
+    const ToolResult r = InteractionTool::ask_user(
+        R"({"question":"用哪个引擎?","options":["Unity","Godot"],"multiple":true})", ctx);
+
+    ASSERT_TRUE(r);
+    EXPECT_EQ(r.value, "用户回答: Godot");
+    EXPECT_EQ(got.question, "用哪个引擎?");
+    ASSERT_EQ(got.options.size(), std::size_t{2});
+    EXPECT_EQ(got.options[0], "Unity");
+    EXPECT_EQ(got.options[1], "Godot");
+    EXPECT_TRUE(got.multiple);
+}
+
+// 没装回调 = 这个环境不支持交互。要明说,而不是静默返回一个空答案
+TEST(InteractionTest, AskUserWithoutHandlerFails)
+{
+    ToolContext ctx;
+    EXPECT_TRUE(has_text(InteractionTool::ask_user(R"({"question":"q"})", ctx), "不支持"));
+}
+
+// 用户直接回车(回调返回空串)算"没答",不能当成空答案交给模型
+TEST(InteractionTest, AskUserEmptyAnswerFails)
+{
+    ToolContext ctx;
+    ctx.ask = [](const AskRequest&) { return std::string(); };
+    EXPECT_TRUE(has_text(InteractionTool::ask_user(R"({"question":"q"})", ctx), "没有回答"));
+}
+
+// 选项超过 4 个只取前 4 个,schema 里的 maxItems 只是给模型看的建议
+TEST(InteractionTest, AskUserKeepsAtMostFourOptions)
+{
+    std::size_t seen = 0;
+    ToolContext ctx;
+    ctx.ask = [&seen](const AskRequest& req)
+    {
+        seen = req.options.size();
+        return std::string("x");
+    };
+
+    (void)InteractionTool::ask_user(R"({"question":"q","options":["a","b","c","d","e","f"]})", ctx);
+    EXPECT_EQ(seen, std::size_t{4});
+}
+
+TEST(InteractionTest, AskUserRejectsMalformedArguments)
+{
+    ToolContext ctx;
+    ctx.ask = [](const AskRequest&) { return std::string("x"); };
+
+    EXPECT_FALSE(InteractionTool::ask_user("not json", ctx));
+    EXPECT_TRUE(has_text(InteractionTool::ask_user(R"({"options":["a"]})", ctx), "question"));
+    EXPECT_TRUE(
+        has_text(InteractionTool::ask_user(R"({"question":"q","options":"a"})", ctx), "数组"));
+    EXPECT_TRUE(
+        has_text(InteractionTool::ask_user(R"({"question":"q","options":[1]})", ctx), "字符串"));
+    EXPECT_TRUE(has_text(InteractionTool::ask_user(R"({"question":"q","options":["a",""]})", ctx),
+                         "空字符串"));
+    EXPECT_TRUE(
+        has_text(InteractionTool::ask_user(R"({"question":"q","multiple":"yes"})", ctx), "布尔"));
+}
+
+TEST(InteractionTest, SummaryHandlerGetsBody)
+{
+    std::string got;
+    ToolContext ctx;
+    ctx.summary = [&got](const std::string& body) { got = body; };
+
+    const ToolResult r = InteractionTool::report_summary(R"({"body":"环境检查通过"})", ctx);
+    ASSERT_TRUE(r);
+    EXPECT_EQ(got, "环境检查通过");
+}
+
+TEST(InteractionTest, SummaryWithoutHandlerFails)
+{
+    ToolContext ctx;
+    EXPECT_TRUE(has_text(InteractionTool::report_summary(R"({"body":"x"})", ctx), "不支持"));
+}
+
+TEST(InteractionTest, SummaryRejectsEmptyOrOversizedBody)
+{
+    ToolContext ctx;
+    ctx.summary = [](const std::string&) {};
+
+    EXPECT_TRUE(has_text(InteractionTool::report_summary(R"({"body":""})", ctx), "body 为空"));
+    EXPECT_TRUE(has_text(InteractionTool::report_summary(R"({})", ctx), "body"));
+
+    // 上限 150 字节,多一个字节就该拒
+    const std::string big(151, 'a');
+    EXPECT_TRUE(has_text(InteractionTool::report_summary(json{{"body", big}}.dump(), ctx), "超过"));
 }

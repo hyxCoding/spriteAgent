@@ -10,6 +10,7 @@
 
 #include "llm_client.hpp"
 #include "message/msg_base.hpp"
+#include "tools/tool_context.hpp"
 #include "tools/tools.hpp"
 
 class Agent
@@ -103,6 +104,22 @@ class Agent
         m_image_gen_client = client;
     }
 
+    // ---------- 工具回调 ----------
+    // 不设就是"当前环境不支持",ask_user / report_summary 会直接返回失败
+    void set_ask_handler(AskHandler handler)
+    {
+        m_ask = std::move(handler);
+    }
+    void set_summary_handler(SummaryHandler handler)
+    {
+        m_summary = std::move(handler);
+    }
+    // shell 命令命中"要确认"的策略时问用户。不设就是一概拒绝
+    void set_shell_ask_handler(ShellAskHandler handler)
+    {
+        m_shell_ask = std::move(handler);
+    }
+
     // 子代理嵌套深度:主代理 0,spawn_subagent 造出来的子代理是 1
     void set_tool_depth(int depth)
     {
@@ -125,6 +142,12 @@ class Agent
     const std::vector<LLMClient>& clients() const
     {
         return m_clients;
+    }
+
+    // 可以跨线程调:置位后 run 循环和工具入口都会尽快退出
+    void stop()
+    {
+        m_cancelled->store(true);
     }
 
    private:
@@ -171,8 +194,14 @@ class Agent
     std::optional<LLMClient> m_vision_client;
     std::optional<LLMClient> m_image_gen_client;
 
+    // 交互回调。子代理在 run_subagent 里从父代理继承,所以两层都能问用户
+    AskHandler m_ask;
+    SummaryHandler m_summary;
+    ShellAskHandler m_shell_ask;
+
     int m_tool_depth = 0;
 
-    // 取消标志,挂进 ToolContext 给工具看。目前没有生产者,恒为 false
-    std::atomic<bool> m_cancelled{false};
+    // 取消标志。用 shared_ptr 让子代理共用父代理这一份(atomic 不可拷贝),
+    // 内容仍是 atomic —— stop() 从别的线程写,run 循环在读
+    std::shared_ptr<std::atomic<bool>> m_cancelled = std::make_shared<std::atomic<bool>>(false);
 };

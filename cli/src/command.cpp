@@ -81,6 +81,7 @@ Command::Result do_help(Command::Env&, const std::string&)
                  "  /sessions          列出历史会话\n"
                  "  /resume <id>       切到某个会话,打印历史并恢复上下文\n"
                  "  /new               开新会话,清空当前上下文\n"
+                 "  /delete <id>       删除某个会话(不可恢复)\n"
                  "  /exit              退出\n";
     return Command::Result::Handled;
 }
@@ -347,6 +348,48 @@ Command::Result do_new(Command::Env& c, const std::string&)
     return Command::Result::Handled;
 }
 
+// /delete 真的删库。删掉的是当前会话就顺手清空上下文 ——
+// 会话都没了,留着上下文只会让下一轮以"无会话"状态接着旧话题跑
+Command::Result do_delete(Command::Env& c, const std::string& rest)
+{
+    if (!c.db.is_open())
+    {
+        std::cout << "会话库未打开,无法删除\n";
+        return Command::Result::Handled;
+    }
+
+    std::int64_t id = 0;
+    if (!parse_id(rest, id))
+    {
+        std::cout << "用法: /delete <会话 id>,用 /sessions 查看\n";
+        return Command::Result::Handled;
+    }
+
+    auto r = c.db.remove_session(id);
+    if (!r)
+    {
+        std::cout << "删除会话 " << id << " 失败: " << r.detail << "\n";
+        return Command::Result::Handled;
+    }
+    if (!r.value)
+    {
+        std::cout << "没有 id 为 " << id << " 的会话\n";
+        return Command::Result::Handled;
+    }
+
+    if (c.current == id)
+    {
+        c.agent.set_context(std::vector<msg::Message>{});
+        c.agent.set_usage(0);
+        c.current = 0;
+        std::cout << "已删除当前会话 " << id << ",上下文已清空\n";
+        return Command::Result::Handled;
+    }
+
+    std::cout << "已删除会话 " << id << "\n";
+    return Command::Result::Handled;
+}
+
 }  // namespace
 
 Command::Result Command::handle(const std::string& input, Env env)
@@ -380,6 +423,7 @@ Command::Result Command::handle(const std::string& input, Env env)
         {"/sessions", do_sessions},
         {"/resume", do_resume},
         {"/new", do_new},
+        {"/delete", do_delete},
         {"/exit", do_exit},
     };
 

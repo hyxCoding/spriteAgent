@@ -42,6 +42,7 @@ class OpenAIImageGen final : public IImageGen
         json body = {
             {"model", m_wire.cfg().model},
             {"prompt", req.prompt},
+            {"n", 1},
             {"response_format", field},
             {"output_format", "png"},
         };
@@ -77,28 +78,30 @@ class OpenAIImageGen final : public IImageGen
         if (!resp.contains("data") || !resp["data"].is_array() || resp["data"].empty())
             return make_error<ImageGenResponse>(Err::BadResponse, "响应缺少 data 数组");
 
-        ImageGenResponse out;
-        for (const auto& item : resp["data"])
+        const json& item = resp["data"].front();
+        // 只要配置指定的那个字段，另一个出现了也不认 —— 这正是"不做兜底"的含义
+        if (!item.is_object() || !item.contains(field) || !item[field].is_string())
         {
-            // 只要配置指定的那个字段，另一个出现了也不认 —— 这正是"不做兜底"的含义
-            if (!item.is_object() || !item.contains(field) || !item[field].is_string())
-                continue;
+            return make_error<ImageGenResponse>(Err::BadResponse,
+                                                std::string("响应 data 里没有 ") + field
+                                                    + " 字段，核对 image_return 是否与服务端一致");
+        }
 
-            std::string payload = item[field].get<std::string>();
-            if (payload.empty())
-                continue;
+        const std::string payload = item[field].get<std::string>();
+        if (payload.empty())
+            return make_error<ImageGenResponse>(Err::BadResponse, "响应里的图片内容为空");
 
-            if (want_url)
-            {
-                // 下载在这一层做掉，上层永远只看到图片字节，不用关心协议差异。
-                // 下载失败直接算整体失败：只返回一半结果，调用方还得自己判断哪个能用
-                auto data = m_wire.get_bytes(payload);
-                if (!data)
-                    return make_error<ImageGenResponse>(data.err, "图片下载失败: " + data.detail);
-                out.images.push_back(std::move(data.value));
-                continue;
-            }
-
+        ImageGenResponse out;
+        if (want_url)
+        {
+            // 下载在这一层做掉，上层永远只看到图片字节，不用关心协议差异
+            auto data = m_wire.get_bytes(payload);
+            if (!data)
+                return make_error<ImageGenResponse>(data.err, "图片下载失败: " + data.detail);
+            out.image = std::move(data.value);
+        }
+        else
+        {
             // base64 也在这里解掉:上层只该拿到能直接落盘的字节
             auto decoded = base64::decode(payload);
             if (!decoded)
@@ -106,14 +109,7 @@ class OpenAIImageGen final : public IImageGen
                 return make_error<ImageGenResponse>(Err::BadResponse,
                                                     "响应里的 base64 图片无法解码");
             }
-            out.images.push_back(std::move(*decoded));
-        }
-
-        if (out.images.empty())
-        {
-            return make_error<ImageGenResponse>(Err::BadResponse,
-                                                std::string("响应 data 里没有 ") + field
-                                                    + " 字段，核对 image_return 是否与服务端一致");
+            out.image = std::move(*decoded);
         }
 
         out.usage = decode_usage(resp);
