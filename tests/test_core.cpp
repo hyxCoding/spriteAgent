@@ -895,8 +895,9 @@ TEST(ImageToolArgsTest, Validation)
         const std::string ok = text_of(ImageTool::image_stitch(stitch_args.dump(), ctx));
         EXPECT_TRUE(starts_with(ok, "已拼接")) << ok;
         EXPECT_NE(ok.find("16x8"), std::string::npos) << ok;
-        // 生成的图落在工作目录的 d/ 下
-        EXPECT_TRUE(std::filesystem::exists(encoding::to_path(dir.file("d/out.png"))));
+        // 生成的图落在工作目录的 generated_images_/ 下
+        EXPECT_TRUE(
+            std::filesystem::exists(encoding::to_path(dir.file("generated_images_/out.png"))));
     }
 }
 
