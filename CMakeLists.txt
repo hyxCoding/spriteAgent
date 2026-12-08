@@ -53,17 +53,15 @@ add_library(spriteAgent_core STATIC
     # ---------- 领域层 ----------
     src/image/image.cpp
     src/image/sprite.cpp
+    src/index/file_index.cpp
     src/message/message.cpp
     src/db/history_db.cpp
     src/tools/tools.cpp
     src/tools/tool_registry.cpp
     src/tools/calculator.cpp
-    src/tools/io_tools.cpp
     src/tools/image_tool.cpp
+    src/tools/index_tool.cpp
     src/tools/interaction_tool.cpp
-    src/tools/process_runner.cpp
-    src/tools/shell_policy.cpp
-    src/tools/shell_tool.cpp
     src/agent.cpp
     src/llm_client.cpp
     src/llm_config.cpp

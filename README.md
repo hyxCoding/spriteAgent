@@ -1,6 +1,6 @@
 # spriteAgent
 
-C++17 命令行 AI 代理。对接 OpenAI协议,内置文件、Shell、图像工具,
+C++17 命令行 AI 代理。对接 OpenAI协议,内置图像工具,
 可挂 MCP server,上下文超长时自动压缩。
 
 ## 构建
@@ -76,7 +76,7 @@ ctest --preset debug
 
 - `llm` 段必需;`mcp` 段可省,省了就是不启用 MCP。
 - `chat` 指定主对话用第几条(从 1 开始),运行期用 `/model` 切换。
-- `vision` / `image_gen` / `subagent` 同理,不写就跟随 `chat`。
+- `vision` / `image_gen` 同理,不写就跟随 `chat`。
   **生图必须显式写 `image_gen`**,否则会用对话模型去生图。
 - `context` 单位是 token(默认 131072),`compact_ratio` 是压缩触发比例。
 - `protocol`:`OpenAI` / `Anthropic` / `Gemini`,大小写不敏感,空串按 OpenAI。
@@ -94,7 +94,7 @@ ctest --preset debug
 
 ### 系统提示词
 
-硬编码在 `cli/include/prompts.hpp`(`kSystem` / `kSubagent`),改它要重新编译。
+硬编码在 `cli/include/prompts.hpp`(`kSystem`),改它要重新编译。
 
 ## 命令
 
@@ -103,6 +103,8 @@ ctest --preset debug
 | `/?` | 帮助 |
 | `/models` | 列出全部模型及序号 |
 | `/model <序号>` | 切换模型 |
+| `/cd <目录>` | 切换工作目录,图片工具的根 |
+| `/pwd` | 显示当前工作目录 |
 | `/mcp` | 查看 server 状态与工具数 |
 | `/mcp on\|off <名字>` | 启用 / 停用某个 server(不重连) |
 | `/mcp reload [名字]` | 重连并重拉工具列表 |
@@ -110,7 +112,7 @@ ctest --preset debug
 | `/tools` | 列出内置工具及开关 |
 | `/tools on\|off <名字>` | 启用 / 停用某个内置工具 |
 | `/sessions` | 列出历史会话 |
-| `/resume <id>` | 切到某个会话,打印历史并恢复上下文 |
+| `/resume <id>` | 切到某个会话,打印历史、恢复上下文和工作目录 |
 | `/new` | 开新会话,清空当前上下文 |
 | `/delete <id>` | 删除某个会话(不可恢复) |
 | `/exit` | 退出 |
@@ -122,16 +124,44 @@ ctest --preset debug
 
 | 分类 | 工具 |
 | --- | --- |
+| 索引 | `index_list`、`index_get`、`index_set_description` |
 | 计算 | `calculator_add` |
-| 文件 | `read_file`、`write_file`、`edit_file` |
-| Shell | `run_shell` |
-| 图像 | `image_info`、`image_crop`、`image_resize`、`image_trim`、`image_stitch`、`image_register_bounds` |
+| 图像 | `image_resize`、`image_trim`、`image_stitch`、`image_split_frames` |
 | 多模态 | `recognize_image`、`generate_image` |
 | 交互 | `ask_user`、`report_summary`(靠上层注入) |
-| 代理 | `spawn_subagent`(仅主代理,不受 `/tools` 管) |
 
-图像编辑类工具省略 `out_path` 就覆盖原图;写盘走「临时文件 → 删旧 → 改名」,失败时原图仍在。
 用 `/tools` 查看当前开关,`/tools off <名字>` 关掉后下一轮不再发给模型。
+
+## 工作目录与索引
+
+工作目录由 `/cd <目录>` 指定,`/pwd` 查看当前值;相对路径按当前工作目录解析。
+第一次打开会在里面建 `.spriteAgent/`:
+
+| 路径 | 内容 |
+| --- | --- |
+| `index.db` | png 索引: ID、相对路径、宽高、描述 |
+| `temp_/` | 拆帧时的标注预览图,一张源图一份,不删(方便回看) |
+
+工作目录里还有两个由程序写入的目录:
+
+| 路径 | 内容 |
+| --- | --- |
+| `generated_images_/` | `generate_image` / `image_stitch` 生成的图 |
+| `sprite_anim_frames_/<原图名>/` | `image_split_frames` 拆出来的帧,`<原图名>_01.png` … `_99.png` |
+
+会话库不在这里 —— 它仍然是进程目录下的 `agent.db`。
+
+索引 ID = `<文件名主干>_<相对路径的 fnv1a32 8 位 hex>`,例如 `hero_idle_3f2a1b7c`。
+哈希按相对路径算而不是按内容:原地 resize 之后 ID 不变,模型手里那个 ID 一直有效;
+同内容不同路径算两个文件、两条记录,各改各的。
+
+新文件走三步:先登记拿 `{ID, 路径}`(宽高记 0)→ 按路径写盘 → 读文件头把宽高补回去。
+这样拆帧产物在同一轮里就能拿到 ID,接着被 `image_resize` / `image_stitch` 用。
+
+扫描递归子目录,跳过 `.` 开头的目录和文件,以及 `build` / `node_modules` / `venv` /
+`__pycache__` / `dist` / `out`。后缀是 `.png` 但文件头不是 png 的不会被收进来。
+每次扫描都读文件头同步宽高,原地 resize 之后索引里的尺寸也跟着变。
+
 
 ## 目录
 
@@ -141,6 +171,7 @@ include/
   adapter/   LLM 适配层:领域类型、模态接口、工厂
   message/   上下文消息与存取
   image/     图像运算
+  index/     工作目录 png 索引(SQLite)
   tools/     工具表与各工具实现
   mcp/       MCP 客户端与注册表
   agent.hpp  Agent 与上下文压缩

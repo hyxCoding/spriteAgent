@@ -43,6 +43,19 @@
 `src/adapter/openai/` 是内部实现(`src` 是 PRIVATE include 目录,库外看不到):
 `codec` 负责消息 ↔ 线格式,`wire` 负责发请求、判状态码、解析 JSON、探错误体。
 
+### index
+
+`file_index::FileIndex` 管一个工作目录的 png 索引,落在 `<root>/.spriteAgent/index.db`。
+依赖方向单向:`index` 只往下用 `common`(编码 / png 后缀 / `Image::read_size`),
+不认识工具层;`tools` 通过 `ToolContext::index` 拿一个裸指针,
+不 include SQLite,也不知道库在哪。
+
+`id` 由相对路径算出,`id -> 绝对路径` 的换算只发生在工具入口一处(`locate`)。
+**新文件落在哪也在这里定**:`register_image` 给 `generated_images_/<name>.png`,
+`register_frames` 给 `sprite_anim_frames_/<源图主干>/<主干>_NN.png`,工具只按返回的路径写。
+写盘前登记拿 ID、
+写完 `update_size` 补宽高,不依赖下一轮扫描 —— 扫描只负责同步外部改动。
+
 ### tools
 
 工具是**不可变模板**:`shared_ptr<const ToolEntry>`,多个 `Tools` 实例共享同一份,
@@ -51,11 +64,10 @@
 内置工具的**定义和开关**归 `ToolRegistry`(进程级单例),MCP 的归 `McpRegistry`。
 `Tools` 只负责存和查,不知道工具从哪来 —— 拼装是 `Agent::refresh_tools` 的事。
 
-工具表归 **Agent 所有**,不是单例。主代理的表里多一个 `spawn_subagent`,
-子代理的表里根本没有 —— 「不许套娃」由构造期保证,不需要运行期判断。
+工具表归 **Agent 所有**,不是单例 —— 每次 `run` 开头按当前开关和 MCP 状态重建一份。
 
-`ToolContext` 随调用栈传递,不是 `Tools` 的成员:子代理会在外层 `execute`
-未返回时再进一层 `run`,任何「当前调用者」状态一旦变成成员,嵌套就会互相覆盖。
+`ToolContext` 随调用栈传递,不是 `Tools` 的成员:工具表只负责存和查,
+取消标志、超时、模型和回调都是每次调用的环境。
 
 取消与超时只在 `Tools::execute` 入口检查一次,工具实现里不再各自判断。
 
@@ -84,10 +96,9 @@ server 停用后按名查不到,自然返回失败,不会打到已脱管的连�
 一轮 `run` 的流程:
 
 1. 首次插入系统提示词;用户输入进上下文
-2. 重建工具表(内置 + MCP 现拼 + spawn_subagent)
+2. 重建工具表(内置 + MCP 现拼)
 3. 造一份 `ToolContext`(整轮复用)
-4. 循环到 `max_turns`(主代理 200,子代理 20):
-   压缩上下文 → 组请求 → 发请求 → 执行工具 → 结果写回
+4. 压缩上下文 → 组请求 → 发请求 → 执行工具 → 结果写回
 5. 返回最后一条 assistant 文本
 
 上下文压缩在 `LLMClient` 判定 `needCompaction` 后触发,三种策略按顺序命中即止:
@@ -108,7 +119,7 @@ server 停用后按名查不到,自然返回失败,不会打到已脱管的连�
 **错误前缀只在 Agent 加。** 工具和 MCP 返回的 `detail` 不带 `"错误:"`,
 写回 `role=tool` 消息时统一加一次,模型靠它区分成功与失败。
 
-**上下文只有纯文本。** 图片数据不进历史,只留路径。
+**上下文只有纯文本。** 图片数据不进历史,只留索引 ID。
 所以上下文体积只跟文字量有关,换协议、换模型都不用重新编码历史。
 
 **平台细节不外泄。** 代码页、中文路径、UTF-8 截断全在 `encoding` 里,

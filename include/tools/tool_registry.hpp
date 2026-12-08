@@ -11,7 +11,7 @@
 // 只管内置工具,MCP 那批归 McpRegistry,两边在 Agent::refresh_tools 里汇合。
 //
 // 开关放这里而不是 Tools 里:Tools 每个 Agent 一份,而且每轮 clear 重建,
-// 状态会丢。这里是进程级的,子代理也遵守同一套开关。
+// 状态会丢。这里是进程级的,所有实例共用同一套开关。
 class ToolRegistry
 {
    public:

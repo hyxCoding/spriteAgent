@@ -90,8 +90,7 @@ Tools::execute(const std::string& name, const std::string& argument, ToolContext
         return tool_fail("已超过本轮截止时间,工具 " + name + " 未执行");
     }
 
-    // 3) 查表。所有来源的工具都在同一张表里,没有第二层分派;
-    //    子代理的表里本来就没有 spawn_subagent,所以"不许套娃"不需要运行时判断
+    // 3) 查表。所有来源的工具都在同一张表里,没有第二层分派
     const auto it = m_tools.find(name);
     if (it == m_tools.end())
         return tool_fail("找不到工具 " + name);

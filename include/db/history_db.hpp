@@ -38,7 +38,8 @@ struct Turn
 struct ContextRecord
 {
     std::vector<msg::Message> messages;
-    int usage = 0;  // 上次请求的 input tokens,用来判断该不该压缩
+    int usage = 0;          // 上次请求的 input tokens,用来判断该不该压缩
+    std::string workspace;  // 会话绑定的工作目录,空 = 没设过
 };
 
 class HistoryDb
@@ -74,16 +75,19 @@ class HistoryDb
 
     // QA 与上下文在同一个事务里写,失败就整体不落库。
     // session_id 传 0 表示还没有会话:先建再写,返回真正的 id;
-    // 事务回滚时连会话行一起回滚,不会留下空壳会话
+    // 事务回滚时连会话行一起回滚,不会留下空壳会话。
+    // workspace 每次跟着刷新,会话中途 /cd 换过目录也能记住
     Result<std::int64_t> commit_turn(std::int64_t session_id,
                                      const std::string& question,
                                      const std::string& answer,
                                      const std::vector<msg::Message>& context,
-                                     int usage);
+                                     int usage,
+                                     const std::string& workspace);
 
     Result<std::vector<Turn>> load_turns(std::int64_t session_id);
 
-    // 严格:任何一条消息解析失败都整体失败,不返回残缺上下文
+    // 严格:任何一条消息解析失败都整体失败,不返回残缺上下文。
+    // 会话不存在或还没写过上下文时返回空记录,workspace 照样带出来
     Result<ContextRecord> load_context(std::int64_t session_id);
 
    private:

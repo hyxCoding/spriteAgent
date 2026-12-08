@@ -3,7 +3,7 @@
 #include <utility>
 
 #include "adapter/llm_types.hpp"
-#include "common/json_util.hpp"
+#include "common/log.hpp"
 #include "common/text.hpp"
 #include "mcp/mcp_registry.hpp"
 #include "message/message.hpp"
@@ -11,22 +11,19 @@
 #include "tools/tool_registry.hpp"
 #include "tools/tools.hpp"
 
-using json = nlohmann::json;
-
 namespace
 {
 
-// 子代理最多套几层。0 是主代理,1 表示主代理能开子代理、子代理不能再开
-constexpr int kMaxSubagentDepth = 1;
+// 一轮 run 最多走多少个来回
+constexpr int kMaxTurns = 200;
 
 }  // namespace
 
 std::string Agent::s_system_prompt;
-std::string Agent::s_subagent_system_prompt;
 
 bool Agent::needCompaction()
 {
-    if (m_current_client == 0)  // 没有可用代理
+    if (m_clients.empty())  // 没有可用代理
     {
         return false;
     }
@@ -201,17 +198,25 @@ void Agent::compact_context(std::vector<msg::Message>& msgs)
     msgs = std::move(compacted);
 }
 
-Agent::Agent(bool is_subagent) : m_usage(0)
+Agent::Agent()
 {
-    m_isSubagent = is_subagent;
-    m_max_turns = is_subagent ? 50 : 200;
-
     refresh_tools();
 }
 
 void Agent::add_client(const LLMClient& client)
 {
     m_clients.push_back(client);
+}
+
+Result<bool> Agent::set_workspace(const std::string& dir)
+{
+    auto idx = std::make_unique<file_index::FileIndex>();
+    if (auto r = idx->open(dir); !r)
+        return make_error<bool>(r.err, r.detail);
+
+    m_workspace = idx->root();
+    m_index = std::move(idx);
+    return make_value(true);
 }
 
 bool Agent::switch_client(int index)
@@ -234,108 +239,41 @@ void Agent::refresh_tools()
     for (const auto& e : mcp::McpRegistry::instance().tool_entries())
         m_tools.add(e);
 
-    // 只有主代理能开子代理:构造期就不放进表,不用运行期过滤
-    if (!m_isSubagent)
-        m_tools.add(make_spawn_entry());
-
     m_tool_infos = m_tools.get_tools();
-}
-
-std::shared_ptr<const ToolEntry> Agent::make_spawn_entry()
-{
-    auto e = std::make_shared<ToolEntry>();
-    e->name = "spawn_subagent";
-    e->description =
-        "启动一个子代理独立完成一项子任务,阻塞等待它跑完后返回结果文本。"
-        "子代理看不到当前对话,任务描述必须自包含(背景、要求、期望产出)";
-    e->parameters = make_schema(
-        R"({"type":"object","properties":{"task":{"type":"string","description":"交给子代理的完整任务描述,需包含足够上下文和明确的期望产出"}},"required":["task"]})");
-
-    // 捕获 this。共享模板不能捕获具体 Agent,所以由 Agent 自己注册
-    e->fn = [this](const std::string& argument, ToolContext& ctx)
-    { return run_subagent(argument, ctx); };
-
-    return e;
-}
-
-ToolResult Agent::run_subagent(const std::string& argument, ToolContext& ctx)
-{
-    json j;
-    if (!json_util::as_object(argument, j))
-        return tool_fail("参数不是合法 JSON");
-
-    std::string task;
-    if (!json_util::get_str(j, "task", task))
-        return tool_fail("缺少字符串字段 task");
-
-    if (task.empty())
-    {
-        return tool_fail("task 不能为空");
-    }
-
-    // 子代理的表里没有这个工具,正常到不了这里;Tools 可被外部拼装,留一道防御
-    if (ctx.depth >= kMaxSubagentDepth)
-    {
-        return tool_fail("子代理不能再启动子代理(当前嵌套深度 " + std::to_string(ctx.depth) + ")");
-    }
-
-    // 子代理的提示词是静态的。没配就别开子代理,让它跑到一半才报错更难查
-    if (s_subagent_system_prompt.empty())
-        return tool_fail("没有配置子代理的系统提示词");
-
-    Agent sub(/*is_subagent=*/true);
-    sub.m_cancelled = m_cancelled;
-    sub.add_client(ctx.subagent_client);
-    sub.set_tool_depth(ctx.depth + 1);
-
-    // 同步三个外部模型
-    sub.set_subagent_client(ctx.subagent_client);
-    sub.set_vision_client(ctx.vision_client);
-    sub.set_image_gen_client(ctx.image_gen_client);
-
-    // 交互能力也要继承,否则子代理调 ask_user 会被判"当前环境不支持",
-    // shell 的确认闸门漏了则会让子代理静默拒绝所有要确认的命令
-    sub.set_ask_handler(ctx.ask);
-    sub.set_summary_handler(ctx.summary);
-    sub.set_shell_ask_handler(ctx.shell_ask);
-
-    const std::string result = sub.run(task);  // 阻塞到子代理跑完
-    if (result.empty())
-    {
-        return tool_fail("子代理没有返回内容");
-    }
-    return tool_ok(result);
 }
 
 ToolContext Agent::make_tool_context()
 {
     ToolContext ctx;
 
-    // 三个外部模型默认跟随当前对话客户端,set_* 过的用覆盖值
+    // 两个外部模型默认跟随当前对话客户端,set_* 过的用覆盖值
     const LLMClient& current = current_client();
-    ctx.subagent_client = m_subagent_client.value_or(current);
     ctx.vision_client = m_vision_client.value_or(current);
     ctx.image_gen_client = m_image_gen_client.value_or(current);
 
-    ctx.depth = m_tool_depth;
-    ctx.cancelled = m_cancelled.get();  // 工具只读这一个 bool,不需要持有 shared_ptr
+    ctx.cancelled = &m_cancelled;
+    ctx.index = m_index.get();
 
-    // 交互回调跟着 Agent 走,子代理那份由 run_subagent 显式继承
     ctx.ask = m_ask;
     ctx.summary = m_summary;
-    ctx.shell_ask = m_shell_ask;
 
     return ctx;
 }
 
 std::string Agent::run(const std::string& user_input)
 {
-    // 主代理在每轮开头清掉上一轮的取消
-    if (!m_isSubagent)
-        m_cancelled->store(false);
+    m_cancelled.store(false);
     m_turn_ok = false;
     if (m_clients.empty())
         return "当前无可用代理";
+
+    // 每轮开头同步一次索引:外部新增 / 删掉的 png 都在这时进库。
+    // 失败不阻断 —— 索引坏了不该让对话跑不动
+    if (m_index && m_index->is_open())
+    {
+        if (auto r = m_index->scan(); !r)
+            logging::warn("[索引] 同步失败: " + r.detail);
+    }
 
     // 系统提示词是静态的,只在开头插一次
     if (m_msgs.empty() || m_msgs.front().role != Role::System)
@@ -350,13 +288,12 @@ std::string Agent::run(const std::string& user_input)
 
     refresh_tools();
 
-    // 工具环境一份,整轮复用。子代理会自己再造一份(depth + 1),
-    // 不共享 —— 否则嵌套时两边会互相覆盖
+    // 工具环境一份,整轮复用
     ToolContext tool_ctx = make_tool_context();
 
-    for (int turn = 0; turn < m_max_turns; ++turn)
+    for (int turn = 0; turn < kMaxTurns; ++turn)
     {
-        if (m_cancelled->load())
+        if (m_cancelled.load())
             return "用户已取消本轮操作";
 
         // 0) 压缩上下文

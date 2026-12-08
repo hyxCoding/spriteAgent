@@ -178,21 +178,6 @@ int main()
 
     // 系统提示词硬编码在 cli/prompts.hpp,不走配置文件
     Agent::set_system_prompt(cli::prompts::kSystem);
-    Agent::set_subagent_system_prompt(cli::prompts::kSubagent);
-
-    // shell 命令命中"要确认"的策略时在这里问。回车直接确认会误放行,
-    // 所以只有明确回 y 才算同意,EOF 也算拒绝
-    agent.set_shell_ask_handler(
-        [](const std::string& cmd)
-        {
-            std::cout << "\n[确认] 模型要执行这条命令:\n  " << cmd << "\n允许执行? [y/N] "
-                      << std::flush;
-
-            std::string line;
-            if (!encoding::read_line(line))
-                return false;
-            return !line.empty() && (line[0] == 'y' || line[0] == 'Y');
-        });
 
     // 交互工具:模型要问用户、或要汇报阶段总结时走这两个
     agent.set_ask_handler(ask_user);
@@ -290,7 +275,8 @@ int main()
             else if (history.is_open())
             {
                 const bool fresh = (session == 0);
-                auto r = history.commit_turn(session, input, reply, agent.context(), agent.usage());
+                auto r = history.commit_turn(
+                    session, input, reply, agent.context(), agent.usage(), agent.workspace());
                 if (!r)
                 {
                     std::cerr << "[数据库] 本轮未写入: " << r.detail << "\n";

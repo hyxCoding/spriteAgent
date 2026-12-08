@@ -1,6 +1,7 @@
 #include "image/image.hpp"
 
 #include <cmath>
+#include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
@@ -8,8 +9,9 @@
 
 #include "common/encoding.hpp"
 #include "common/file_io.hpp"
-#include "common/str_util.hpp"
 
+// 只编 png 解码器:jpeg/gif/bmp/psd/tga/hdr 这些根本不进二进制
+#define STBI_ONLY_PNG
 #define STB_IMAGE_IMPLEMENTATION
 #include <stb_image.h>
 #define STB_IMAGE_WRITE_IMPLEMENTATION
@@ -27,54 +29,14 @@ void stream_write(void* context, void* data, int size)
     f->write(static_cast<const char*>(data), size);
 }
 
-enum class Format
-{
-    Png,
-    Jpg,
-    Bmp,
-    Tga,
-};
-
-// 扩展名 -> 编码器。这张表决定"用哪个 stb writer",和 mime 表不是一回事,
-// 所以留在 image 域内;扩展名解析走 str::file_ext,不再自己写一遍 tolower 循环
-Format format_of(const std::string& path)
-{
-    const std::string ext = str::file_ext(path);
-    if (ext == "jpg" || ext == "jpeg")
-        return Format::Jpg;
-    if (ext == "bmp")
-        return Format::Bmp;
-    if (ext == "tga")
-        return Format::Tga;
-    return Format::Png;  // 认不出就按 png 写,至少文件能打开
-}
-
+// 只写 png。参数合法性由 Image::save 保证,这里不再重复判断
 bool write_image(int w, int h, int channels, const unsigned char* data, const std::string& path)
 {
-    if (w <= 0 || h <= 0 || channels <= 0 || channels > 4 || !data)
-        return false;
-
     std::ofstream f(encoding::to_path(path), std::ios::binary | std::ios::trunc);
     if (!f.is_open())
         return false;
 
-    int ok = 0;
-    switch (format_of(path))
-    {
-    case Format::Jpg:
-        ok = stbi_write_jpg_to_func(stream_write, &f, w, h, channels, data, 92);
-        break;
-    case Format::Bmp:
-        ok = stbi_write_bmp_to_func(stream_write, &f, w, h, channels, data);
-        break;
-    case Format::Tga:
-        ok = stbi_write_tga_to_func(stream_write, &f, w, h, channels, data);
-        break;
-    case Format::Png:
-    default:
-        ok = stbi_write_png_to_func(stream_write, &f, w, h, channels, data, w * channels);
-        break;
-    }
+    const int ok = stbi_write_png_to_func(stream_write, &f, w, h, channels, data, w * channels);
 
     f.flush();
     return ok != 0 && f.good();
@@ -92,8 +54,8 @@ Image::Image(const std::string& path) : Image()
 // 接管一块现成的像素 buffer,不拷贝。参数不合法时把 data 一并释放,对象保持 empty()
 Image::Image(int w, int h, int channels, StbiImagePtr&& data) : m_data(std::move(data))
 {
-    if (w <= 0 || h <= 0 || w > MAX_IMAGE_DIMENSION || h > MAX_IMAGE_DIMENSION
-        || (channels != 3 && channels != 4) || !m_data)
+    if (w <= 0 || h <= 0 || w > MAX_IMAGE_DIMENSION || h > MAX_IMAGE_DIMENSION || channels != 4
+        || !m_data)
     {
         m_data.reset();
         return;
@@ -175,12 +137,44 @@ Image& Image::operator=(Image&& other) noexcept
 
 bool Image::save(int w, int h, int channels, const unsigned char* data, const std::string& path)
 {
-    if (w <= 0 || h <= 0 || w > MAX_IMAGE_DIMENSION || h > MAX_IMAGE_DIMENSION || channels <= 0
-        || channels > 4 || !data)
+    if (w <= 0 || h <= 0 || w > MAX_IMAGE_DIMENSION || h > MAX_IMAGE_DIMENSION || channels != 4
+        || !data)
     {
         return false;
     }
     return write_image(w, h, channels, data, path);
+}
+
+// PNG 头:8 字节签名 + 4 字节块长 + 4 字节 "IHDR" + 4 字节宽 + 4 字节高
+bool Image::read_size(const std::string& path, int& w, int& h)
+{
+    unsigned char head[24] = {0};
+    std::ifstream f(encoding::to_path(path), std::ios::binary);
+    if (!f.read(reinterpret_cast<char*>(head), static_cast<std::streamsize>(sizeof(head))))
+        return false;
+
+    static const unsigned char kSignature[8] = {0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A};
+    if (std::memcmp(head, kSignature, sizeof(kSignature)) != 0
+        || std::memcmp(head + 12, "IHDR", 4) != 0)
+    {
+        return false;
+    }
+
+    // PNG 里的整数都是大端
+    const auto be32 = [](const unsigned char* p)
+    {
+        return (static_cast<std::uint32_t>(p[0]) << 24) | (static_cast<std::uint32_t>(p[1]) << 16)
+               | (static_cast<std::uint32_t>(p[2]) << 8) | static_cast<std::uint32_t>(p[3]);
+    };
+    const std::uint32_t pw = be32(head + 16);
+    const std::uint32_t ph = be32(head + 20);
+    constexpr std::uint32_t kMaxDim = static_cast<std::uint32_t>(MAX_IMAGE_DIMENSION);
+    if (pw == 0 || ph == 0 || pw > kMaxDim || ph > kMaxDim)
+        return false;
+
+    w = static_cast<int>(pw);
+    h = static_cast<int>(ph);
+    return true;
 }
 
 bool Image::load(const std::string& path)
@@ -200,7 +194,7 @@ bool Image::load(const std::string& path)
     if (!data)
         return false;
 
-    if (w <= 0 || h <= 0 || w > MAX_IMAGE_DIMENSION || h > MAX_IMAGE_DIMENSION || c <= 0 || c > 4)
+    if (w <= 0 || h <= 0 || w > MAX_IMAGE_DIMENSION || h > MAX_IMAGE_DIMENSION || c != 4)
     {
         stbi_image_free(data);
         return false;
@@ -293,7 +287,7 @@ bool Image::crop(int x, int y, int w, int h)
     return true;
 }
 
-std::vector<Image> Image::crop_by_rects(const std::vector<Rect>& rects)
+std::vector<Image> Image::crop_by_rects(const std::vector<Rect>& rects) const
 {
     std::vector<Image> out;
     out.reserve(rects.size());
@@ -365,8 +359,6 @@ bool Image::trim()
 {
     if (empty() || !m_data)
         return false;
-    if (m_channels != 4)
-        return false;  // 没有 alpha 就无从判断哪里是空白
 
     const std::size_t ch = static_cast<std::size_t>(m_channels);
     int x1 = m_width;

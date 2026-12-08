@@ -1,7 +1,7 @@
 // ============================================================================
 // 后端模块测试(googletest)
 //
-// 覆盖:纯逻辑、本地文件 I/O、图像像素运算。
+// 覆盖:纯逻辑、图像像素运算。
 // 不覆盖:网络、Agent::run、控制台输入。
 //
 // <stb_image.h> 只取声明,不定义 STB_IMAGE_IMPLEMENTATION ——
@@ -14,6 +14,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <chrono>
 #include <cstddef>
 #include <filesystem>
@@ -27,13 +28,12 @@
 #include "common/encoding.hpp"
 #include "image/image.hpp"
 #include "image/sprite.hpp"
+#include "index/file_index.hpp"
 #include "mcp/mcp_types.hpp"
 #include "message/codec.hpp"
 #include "message/message.hpp"
 #include "tools/image_tool.hpp"
 #include "tools/interaction_tool.hpp"
-#include "tools/io_tools.hpp"
-#include "tools/shell_policy.hpp"
 #include "tools/tool_context.hpp"
 #include "tools/tool_registry.hpp"
 #include "tools/tools.hpp"
@@ -83,6 +83,12 @@ class TempDir
         return encoding::path_to_utf8(m_path / encoding::to_path(name));
     }
 
+    // 目录本身,给 FileIndex::open 用
+    std::string root() const
+    {
+        return encoding::path_to_utf8(m_path);
+    }
+
    private:
     std::filesystem::path m_path;
 };
@@ -116,7 +122,7 @@ Tools make_builtin_tools()
     return t;
 }
 
-// 造一张纯色图并落盘(编码格式由扩展名决定)
+// 造一张纯色图并落盘(只支持 png)
 bool make_solid(const std::string& path,
                 int w,
                 int h,
@@ -254,8 +260,8 @@ TEST(CodecTest, SkipSystemDropsOnlySystem)
 TEST(CodecTest, ToolCallRoundTrip)
 {
     msg::Message assistant = msg::make_text_message(Role::Assistant, "我读一下");
-    assistant.tool_calls.push_back({"call_1", "read_file", R"({"path":"a.txt"})"});
-    assistant.tool_calls.push_back({"call_2", "read_file", R"({"path":"b.txt"})"});
+    assistant.tool_calls.push_back({"call_1", "index_list", R"({"missing_only":true})"});
+    assistant.tool_calls.push_back({"call_2", "index_list", R"({"limit":10})"});
 
     msg::Message tool = msg::make_text_message(Role::Tool, "文件内容");
     tool.tool_call_id = "call_1";
@@ -269,8 +275,8 @@ TEST(CodecTest, ToolCallRoundTrip)
     EXPECT_EQ((*out)[0].text, "我读一下");
     ASSERT_EQ((*out)[0].tool_calls.size(), 2u);
     EXPECT_EQ((*out)[0].tool_calls[0].id, "call_1");
-    EXPECT_EQ((*out)[0].tool_calls[0].name, "read_file");
-    EXPECT_EQ((*out)[0].tool_calls[0].arguments, R"({"path":"a.txt"})");
+    EXPECT_EQ((*out)[0].tool_calls[0].name, "index_list");
+    EXPECT_EQ((*out)[0].tool_calls[0].arguments, R"({"missing_only":true})");
     EXPECT_EQ((*out)[0].tool_calls[1].id, "call_2");
 
     EXPECT_EQ((*out)[1].role, Role::Tool);
@@ -282,7 +288,7 @@ TEST(CodecTest, ToolCallRoundTrip)
 TEST(CodecTest, OmitEmptyFields)
 {
     msg::Message m = msg::make_text_message(Role::Assistant, "");
-    m.tool_calls.push_back({"call_1", "read_file", ""});
+    m.tool_calls.push_back({"call_1", "index_list", ""});
 
     const json j = msg::message_to_json(m);
     EXPECT_TRUE(j.find("text") == j.end());
@@ -424,63 +430,7 @@ TEST(EncodingTest, ToUtf8Contract)
 }
 
 // ===========================================================================
-// 3. ShellPolicy:命令黑白名单
-// ===========================================================================
-
-TEST(ShellPolicyTest, DefaultVerdicts)
-{
-    const ShellPolicy p;
-
-    EXPECT_EQ(p.check(""), ShellVerdict::Allow);
-    EXPECT_EQ(p.check("ls -la"), ShellVerdict::Allow);
-    EXPECT_EQ(p.check("python main.py"), ShellVerdict::Allow);
-
-    EXPECT_EQ(p.check("mkfs.ext4 /dev/sda1"), ShellVerdict::Deny);
-    EXPECT_EQ(p.check("MKFS.EXT4 /dev/sda1"), ShellVerdict::Deny);  // 大小写不敏感
-    EXPECT_EQ(p.check("format c:"), ShellVerdict::Deny);
-    EXPECT_EQ(p.check("shutdown /s /t 0"), ShellVerdict::Deny);
-
-    EXPECT_EQ(p.check("rm -rf /tmp/x"), ShellVerdict::Ask);
-    EXPECT_EQ(p.check("rm a.txt"), ShellVerdict::Ask);
-    EXPECT_EQ(p.check("sudo apt update"), ShellVerdict::Ask);
-    EXPECT_EQ(p.check("curl https://example.com"), ShellVerdict::Ask);
-}
-
-TEST(ShellPolicyTest, RequiresWordBoundary)
-{
-    const ShellPolicy p;
-
-    // "model " 里含 "del ",但左边是 'o',不算词边界,不能误伤
-    EXPECT_EQ(p.check("echo model "), ShellVerdict::Allow);
-    EXPECT_EQ(p.check("xdel a"), ShellVerdict::Allow);
-
-    // 行首、空格/分号之后才算词边界
-    EXPECT_EQ(p.check("del b"), ShellVerdict::Ask);
-    EXPECT_EQ(p.check("echo a; del b"), ShellVerdict::Ask);
-}
-
-TEST(ShellPolicyTest, CustomRules)
-{
-    ShellPolicy p;
-
-    p.add_deny("echo");
-    EXPECT_EQ(p.check("echo hi"), ShellVerdict::Deny);
-
-    p.add_ask("grep");
-    EXPECT_EQ(p.check("grep x"), ShellVerdict::Ask);
-
-    // clear 之后默认规则也没了
-    p.clear();
-    EXPECT_EQ(p.check("mkfs"), ShellVerdict::Allow);
-    EXPECT_EQ(p.check("echo hi"), ShellVerdict::Allow);
-
-    // clear 之后还能继续加
-    p.add_deny("Never");
-    EXPECT_EQ(p.check("NEVER run this"), ShellVerdict::Deny);
-}
-
-// ===========================================================================
-// 4. Tools 注册表:交给适配层的中性工具声明
+// 3. Tools 注册表:交给适配层的中性工具声明
 // ===========================================================================
 
 TEST(ToolsSchemaTest, EveryRegisteredToolInfoIsValid)
@@ -535,24 +485,6 @@ TEST(ToolsSchemaTest, EveryRegisteredToolInfoIsValid)
 
     std::sort(names.begin(), names.end());
     EXPECT_TRUE(std::adjacent_find(names.begin(), names.end()) == names.end()) << "工具名重复";
-}
-
-// 内置工具里不含 spawn_subagent —— 它由 Agent 构造时按受众单独注册。
-// 这条替代了"数量必须等于 16"和"子代理清单是主清单子集"的断言:
-// 加工具不用改测试,约束照样守住
-TEST(ToolsSchemaTest, BuiltinTemplatesHaveNoSpawn)
-{
-    const Tools t = make_builtin_tools();
-
-    EXPECT_FALSE(t.contains("spawn_subagent")) << "内置工具里不该有 spawn_subagent";
-
-    // 子代理的表就是这份模板(不加 spawn),所以执行期自然拒绝 ——
-    // 不需要"运行时按受众过滤"那层判断
-    ToolContext ctx;
-    const ToolResult r = t.execute("spawn_subagent", R"({"task":"x"})", ctx);
-    EXPECT_FALSE(r);
-    EXPECT_EQ(r.err, Err::ToolFailed);
-    EXPECT_NE(r.detail.find("找不到工具"), std::string::npos) << r.detail;
 }
 
 TEST(ToolsSchemaTest, UnknownToolReturnsError)
@@ -610,107 +542,9 @@ TEST(ToolsSchemaTest, CancelledContextBlocksEveryTool)
 }
 
 // ===========================================================================
-// 5. io_tools:文本文件全生命周期
+// 4. Image:像素运算全生命周期
 //
-// 所有文件操作串在这一个测试里:建 -> 读 -> 改 -> 追加 -> 换行风格 -> 删。
-// 避免每个用例各开一次文件、互相抢句柄。
-// ===========================================================================
-
-TEST(IoTest, TextFileLifecycle)
-{
-    TempDir dir;
-    const std::string p = dir.file("note.txt");
-
-    // ---- 1) 文件不存在 ----
-    EXPECT_FALSE(IO::read_text(p, 1, 0));
-
-    // ---- 2) 写入三行 ----
-    EXPECT_TRUE(starts_with(text_of(IO::write_text(p, "alpha\nbeta\ngamma\n", false)), "已写入"));
-
-    // ---- 3) 读全文:头部信息 + 行号前缀 ----
-    std::string r = text_of(IO::read_text(p, 1, 0));
-    EXPECT_NE(r.find("总行数: 3"), std::string::npos) << r;
-    EXPECT_NE(r.find("1| alpha"), std::string::npos) << r;
-    EXPECT_NE(r.find("2| beta"), std::string::npos) << r;
-    EXPECT_NE(r.find("3| gamma"), std::string::npos) << r;
-    EXPECT_NE(r.find("行号从 1 开始"), std::string::npos) << r;
-
-    // ---- 4) offset / limit ----
-    r = text_of(IO::read_text(p, 2, 1));
-    EXPECT_NE(r.find("2| beta"), std::string::npos) << r;
-    EXPECT_EQ(r.find("alpha"), std::string::npos) << "limit 没生效:" << r;
-    EXPECT_NE(r.find("后面还有 1 行"), std::string::npos) << r;
-
-    // ---- 5) offset 越界 ----
-    EXPECT_TRUE(has_text(IO::read_text(p, 99, 0), "超出范围"));
-
-    // ---- 6) 唯一替换 ----
-    r = text_of(IO::replace_text(p, "beta", "BETA", false));
-    EXPECT_TRUE(starts_with(r, "已修改")) << r;
-    EXPECT_NE(text_of(IO::read_text(p, 1, 0)).find("BETA"), std::string::npos);
-
-    // ---- 7) 找不到 old_text ----
-    EXPECT_TRUE(has_text(IO::replace_text(p, "nope", "x", false), "没有找到 old_text"));
-
-    // ---- 8) 多处匹配但没开 replace_all ----
-    EXPECT_TRUE(starts_with(text_of(IO::write_text(p, "aa\naa\n", false)), "已写入"));
-    r = text_of(IO::replace_text(p, "aa", "b", false));
-    EXPECT_NE(r.find("匹配到 2 处"), std::string::npos) << r;
-
-    // ---- 9) replace_all ----
-    r = text_of(IO::replace_text(p, "aa", "b", true));
-    EXPECT_TRUE(starts_with(r, "已修改")) << r;
-    EXPECT_NE(r.find("替换 2 处"), std::string::npos) << r;
-    EXPECT_EQ(text_of(IO::read_text(p, 1, 0)).find("aa"), std::string::npos);
-
-    // ---- 10) 追加 ----
-    EXPECT_TRUE(starts_with(text_of(IO::write_text(p, "tail\n", true)), "已追加"));
-    EXPECT_NE(text_of(IO::read_text(p, 1, 0)).find("tail"), std::string::npos);
-
-    // ---- 11) 父目录自动创建 ----
-    const std::string nested = dir.file("sub/dir/deep.txt");
-    EXPECT_TRUE(starts_with(text_of(IO::write_text(nested, "x", false)), "已写入"));
-    EXPECT_TRUE(std::filesystem::exists(encoding::to_path(nested)));
-
-    // ---- 12) CRLF 文件:写回时跟随原换行风格 ----
-    {
-        std::ofstream f(encoding::to_path(p), std::ios::binary | std::ios::trunc);
-        f << "one\r\ntwo\r\n";
-    }
-    EXPECT_TRUE(starts_with(text_of(IO::write_text(p, "three\nfour\n", false)), "已写入"));
-    {
-        std::ifstream f(encoding::to_path(p), std::ios::binary);
-        const std::string data((std::istreambuf_iterator<char>(f)),
-                               std::istreambuf_iterator<char>());
-        EXPECT_NE(data.find("three\r\n"), std::string::npos) << "CRLF 文件被写成了 LF";
-        EXPECT_EQ(data.find("three\nfour"), std::string::npos);
-    }
-    // 读出来不能带行尾 \r
-    EXPECT_EQ(text_of(IO::read_text(p, 1, 0)).find('\r'), std::string::npos);
-
-    // ---- 13) 空参数:现在是失败状态,不再靠前缀判断 ----
-    EXPECT_FALSE(IO::write_text("", "x", false));
-    EXPECT_FALSE(IO::replace_text(p, "", "x", false));
-
-    // ---- 14) 中文路径 ----
-    const std::string cn = dir.file("中文文件.txt");
-    EXPECT_TRUE(starts_with(text_of(IO::write_text(cn, "内容\n", false)), "已写入"));
-    EXPECT_NE(text_of(IO::read_text(cn, 1, 0)).find("内容"), std::string::npos);
-
-    // ---- 15) 工具入口的参数校验 ----
-    EXPECT_FALSE(IO::tool_read_file("not json"));
-    EXPECT_TRUE(has_text(IO::tool_read_file(R"({"path":123})"), "缺少字符串字段 path"));
-    EXPECT_TRUE(
-        has_text(IO::tool_read_file(R"({"path":"x","offset":-1})"), "offset 必须是非负整数"));
-    EXPECT_TRUE(has_text(IO::tool_write_file(R"({"path":"x"})"), "缺少字符串字段 content"));
-    EXPECT_TRUE(
-        has_text(IO::tool_edit_file(R"({"path":"x","old_text":"a"})"), "缺少字符串字段 new_text"));
-}
-
-// ===========================================================================
-// 6. Image:像素运算全生命周期
-//
-// 造图 -> 读回 -> 裁剪 -> 缩放 -> 裁边 -> 换格式 -> 中文路径 -> 删,
+// 造图 -> 读回 -> 裁剪 -> 缩放 -> 裁边 -> 只认 png -> 中文路径 -> 删,
 // 全部串在一个测试里,共用同一份临时文件。
 // ===========================================================================
 
@@ -743,7 +577,6 @@ TEST(ImageTest, PixelOperationsLifecycle)
     EXPECT_EQ(img.width(), 8);
     EXPECT_EQ(img.height(), 8);
     EXPECT_EQ(img.channels(), 4);
-    EXPECT_TRUE(img.hasAlpha());
 
     // ---- 3) 裁剪:非法参数一律 false ----
     EXPECT_FALSE(img.crop(-1, 0, 2, 2));
@@ -788,17 +621,7 @@ TEST(ImageTest, PixelOperationsLifecycle)
         EXPECT_FALSE(c.trim());
     }
 
-    // ---- 7) 3 通道图不能 trim ----
-    const std::string rgb_path = dir.file("rgb.png");
-    ASSERT_TRUE(make_solid(rgb_path, 4, 4, 3, 10, 20, 30, 255));
-    {
-        Image c(rgb_path);
-        ASSERT_FALSE(c.empty());
-        EXPECT_EQ(c.channels(), 3);
-        EXPECT_FALSE(c.trim());
-    }
-
-    // ---- 8) resize / scale ----
+    // ---- 7) resize / scale ----
     {
         Image c(src);
         ASSERT_TRUE(c.resize(16, 16));
@@ -816,28 +639,21 @@ TEST(ImageTest, PixelOperationsLifecycle)
         EXPECT_FALSE(s.scale(-1.0f, 1.0f));
     }
 
-    // ---- 9) 扩展名决定编码器:jpg 没有 alpha ----
-    const std::string jpg_path = dir.file("out.jpg");
+    // ---- 8) 内容不是 png 的 .png 文件解不出来 ----
     {
-        Image c(src);
-        ASSERT_TRUE(c.save(jpg_path));
-        Image back(jpg_path);
-        ASSERT_FALSE(back.empty());
-        EXPECT_EQ(back.channels(), 3) << "jpg 不该带 alpha 通道";
+        const std::string fake = dir.file("fake.png");
+        // JPEG 文件头,但名字是 .png。扩展名过了,解码这关过不去
+        const unsigned char magic[4] = {0xFF, 0xD8, 0xFF, 0xE0};
+        {
+            std::ofstream f(encoding::to_path(fake), std::ios::binary | std::ios::trunc);
+            ASSERT_TRUE(static_cast<bool>(f));
+            f.write(reinterpret_cast<const char*>(magic), sizeof(magic));
+        }
+        Image back(fake);
+        EXPECT_TRUE(back.empty());
     }
 
-    // ---- 10) bmp 往返 ----
-    const std::string bmp_path = dir.file("out.bmp");
-    {
-        Image c(src);
-        ASSERT_TRUE(c.save(bmp_path));
-        Image back(bmp_path);
-        ASSERT_FALSE(back.empty());
-        EXPECT_EQ(back.width(), 8);
-        EXPECT_EQ(back.height(), 8);
-    }
-
-    // ---- 11) 中文路径读写 ----
+    // ---- 9) 中文路径读写 ----
     const std::string cn_path = dir.file("中文图.png");
     {
         Image c(src);
@@ -847,7 +663,7 @@ TEST(ImageTest, PixelOperationsLifecycle)
         EXPECT_EQ(back.width(), 8);
     }
 
-    // ---- 12) 空图的各种操作 ----
+    // ---- 10) 空图的各种操作 ----
     {
         Image none(dir.file("no_such.png"));
         EXPECT_TRUE(none.empty());
@@ -859,7 +675,7 @@ TEST(ImageTest, PixelOperationsLifecycle)
 }
 
 // ===========================================================================
-// 7. sprite::stitch:格子取最大帧尺寸,帧原尺寸居中
+// 5. sprite::stitch:格子取最大帧尺寸,帧原尺寸居中
 //
 // 用两种尺寸差很多的帧,验证:
 //   * 格子尺寸 = 所有帧里最大的宽 / 高
@@ -915,18 +731,10 @@ TEST(SpriteStitchTest, CellSizeAndCentering)
         << "cols 为 0 应该失败";
     EXPECT_FALSE(sprite::stitch(frames, dir.file("too_wide.png"), 1, 100000, true))
         << "合并宽度超上限应该失败";  // 100000*12 > 8192
-
-    // ---- 3 通道帧被拒:图集只接受 4 通道 ----
-    const std::string rgb3 = dir.file("rgb3.png");
-    ASSERT_TRUE(make_solid(rgb3, 4, 4, 3, 10, 20, 30, 255));
-    Image rgb(rgb3);
-    ASSERT_FALSE(rgb.empty());
-    EXPECT_FALSE(sprite::stitch(std::vector<Image>{rgb}, dir.file("rgb3_out.png"), 1, 1, true))
-        << "3 通道帧应该被拒绝";
 }
 
 // ===========================================================================
-// 8. image_tool:参数校验(黑盒,只看返回文本的分支)
+// 6. image_tool:参数校验(黑盒,只看返回文本的分支)
 //
 // 像素正确性已经在 Image / sprite::stitch 那两层测过了,这里只保证
 // "模型给了错的参数时,返回的是一句能指导下一步的报错,而不是崩掉"。
@@ -939,136 +747,161 @@ TEST(ImageToolArgsTest, Validation)
     const std::string img = dir.file("base.png");
     ASSERT_TRUE(make_solid(img, 8, 8, 4, 200, 100, 50, 255));
 
-    const std::string out = dir.file("out.png");
+    // 图片工具只认索引 id
+    file_index::FileIndex index;
+    ASSERT_TRUE(index.open(dir.root())) << "临时目录开不了索引";
 
-    // ---- 公共:JSON 与 path ----
-    EXPECT_FALSE(ImageTool::image_crop("not json"));
-    EXPECT_TRUE(has_text(ImageTool::image_crop(R"({"x":0})"), "缺少非空的字符串参数 path"));
-    EXPECT_TRUE(has_text(ImageTool::image_info(json{{"path", dir.file("missing.png")}}.dump()),
-                         "无法读取图片"));
+    ToolContext ctx;
+    ctx.index = &index;
 
-    // ---- image_info 正常路径 ----
+    // 图片工具只认索引 id。这里没有"登记任意路径"的入口,靠扫描把临时目录里的图收进来
+    const auto id_of = [&index](const std::string& rel) -> std::string
     {
-        const std::string r = text_of(ImageTool::image_info(json{{"path", img}}.dump()));
-        EXPECT_NE(r.find("尺寸: 8x8"), std::string::npos) << r;
-        EXPECT_NE(r.find("通道: 4"), std::string::npos) << r;
-    }
+        if (!index.scan())
+            return {};
 
-    // ---- image_crop ----
+        auto page = index.list(false, 200);
+        if (!page)
+            return {};
+
+        for (const auto& en : page.value.items)
+        {
+            if (en.rel_path == rel)
+                return en.id;
+        }
+        return {};
+    };
+
+    const std::string img_id = id_of("base.png");
+    ASSERT_FALSE(img_id.empty()) << "图片没登记进索引";
+
+    // ---- 公共:JSON 与 id ----
+    EXPECT_FALSE(ImageTool::image_resize("not json", ctx));
+    EXPECT_TRUE(has_text(ImageTool::image_resize(R"({"w":4})", ctx), "缺少非空的字符串参数 id"));
+    EXPECT_TRUE(
+        has_text(ImageTool::image_trim(json{{"id", "nope_00000000"}}.dump(), ctx), "找不到索引"));
+
+    // 索引没启用时,任何图片工具都直接报错,不会退化成"按路径读"
     {
-        // 缺参数
-        EXPECT_TRUE(has_text(ImageTool::image_crop(json{{"path", img}}.dump()), "需要整数参数"));
-        // 负坐标
+        ToolContext empty;
         EXPECT_TRUE(
-            has_text(ImageTool::image_crop(
-                         json{{"path", img}, {"x", -1}, {"y", 0}, {"w", 2}, {"h", 2}}.dump()),
-                     "x / y 不能为负"));
-        // 4.7 必须拒绝(不能静默截断成 4)
-        EXPECT_TRUE(
-            has_text(ImageTool::image_crop(
-                         json{{"path", img}, {"x", 0}, {"y", 0}, {"w", 4.7}, {"h", 4}}.dump()),
-                     "需要整数参数"));
-        // 越界:报错里要带上图片实际尺寸
-        const std::string over = text_of(ImageTool::image_crop(
-            json{{"path", img}, {"x", 6}, {"y", 6}, {"w", 4}, {"h", 4}, {"out_path", out}}.dump()));
-        EXPECT_NE(over.find("裁剪区域超出图片范围"), std::string::npos) << over;
-        EXPECT_NE(over.find("8x8"), std::string::npos) << "越界报错里应该带图片实际尺寸";
-
-        // 正常:4.0 这种"浮点写法的整数"应该能过
-        const std::string ok = text_of(ImageTool::image_crop(
-            json{{"path", img}, {"x", 0}, {"y", 0}, {"w", 4.0}, {"h", 4.0}, {"out_path", out}}
-                .dump()));
-        EXPECT_TRUE(starts_with(ok, "已裁剪")) << ok;
+            has_text(ImageTool::image_trim(json{{"id", img_id}}.dump(), empty), "索引未启用"));
     }
 
     // ---- image_resize ----
     {
-        EXPECT_TRUE(has_text(ImageTool::image_resize(json{{"path", img}, {"w", 4}}.dump()),
-                             "w 和 h 必须同时给出"));
-        EXPECT_TRUE(has_text(ImageTool::image_resize(json{{"path", img}, {"scale_x", 2}}.dump()),
-                             "scale_x 和 scale_y 必须同时给出"));
-        // 两种方式都不给 / 都给 -> 都是"二选一"
-        EXPECT_TRUE(has_text(ImageTool::image_resize(json{{"path", img}}.dump()), "参数二选一"));
-        EXPECT_TRUE(has_text(
-            ImageTool::image_resize(
-                json{{"path", img}, {"w", 4}, {"h", 4}, {"scale_x", 2}, {"scale_y", 2}}.dump()),
-            "参数二选一"));
+        // w / h / scale 都必填,没有默认值
+        EXPECT_TRUE(has_text(ImageTool::image_resize(json{{"id", img_id}, {"w", 4}}.dump(), ctx),
+                             "w / h 必须是整数"));
         EXPECT_TRUE(
-            has_text(ImageTool::image_resize(json{{"path", img}, {"w", 0}, {"h", 4}}.dump()),
+            has_text(ImageTool::image_resize(json{{"id", img_id}, {"w", 4}, {"h", 4}}.dump(), ctx),
+                     "缺少布尔参数 scale"));
+        // scale 只收 true / false,数字不算
+        EXPECT_TRUE(
+            has_text(ImageTool::image_resize(
+                         json{{"id", img_id}, {"w", 4}, {"h", 4}, {"scale", 1}}.dump(), ctx),
+                     "缺少布尔参数 scale"));
+        EXPECT_TRUE(
+            has_text(ImageTool::image_resize(
+                         json{{"id", img_id}, {"w", 0}, {"h", 4}, {"scale", false}}.dump(), ctx),
                      "w / h 必须大于 0"));
 
+        // 原地缩放:写回同一张图
+        const std::string sized = dir.file("sized.png");
+        ASSERT_TRUE(make_solid(sized, 8, 8, 4, 200, 100, 50, 255));
+        const std::string sized_id = id_of("sized.png");
+        ASSERT_FALSE(sized_id.empty());
+
         const std::string ok = text_of(ImageTool::image_resize(
-            json{{"path", img}, {"w", 16}, {"h", 16}, {"out_path", out}}.dump()));
+            json{{"id", sized_id}, {"w", 16}, {"h", 16}, {"scale", false}}.dump(), ctx));
         EXPECT_TRUE(starts_with(ok, "已缩放")) << ok;
-        EXPECT_NE(ok.find("16x16"), std::string::npos) << ok;
+        EXPECT_NE(ok.find("8x8 -> 16x16"), std::string::npos) << ok;
+
+        Image back(sized);
+        ASSERT_FALSE(back.empty());
+        EXPECT_EQ(back.width(), 16) << "应该写回原路径";
+        EXPECT_EQ(back.height(), 16);
+
+        // 百分比:50 = 缩到一半
+        const std::string pct = text_of(ImageTool::image_resize(
+            json{{"id", sized_id}, {"w", 50}, {"h", 50}, {"scale", true}}.dump(), ctx));
+        EXPECT_TRUE(starts_with(pct, "已缩放")) << pct;
+        EXPECT_NE(pct.find("16x16 -> 8x8"), std::string::npos) << pct;
     }
 
     // ---- image_trim ----
     {
         // 全不透明的图:没有空白可裁,但应该成功并说明尺寸未变
-        const std::string r =
-            text_of(ImageTool::image_trim(json{{"path", img}, {"out_path", out}}.dump()));
+        const std::string r = text_of(ImageTool::image_trim(json{{"id", img_id}}.dump(), ctx));
         EXPECT_TRUE(starts_with(r, "已裁边")) << r;
         EXPECT_NE(r.find("尺寸未变"), std::string::npos) << r;
     }
 
     // ---- image_stitch ----
     {
-        // out_path 必填
-        EXPECT_TRUE(has_text(ImageTool::image_stitch(json{{"frames", json::array({img})}}.dump()),
-                             "缺少非空的字符串参数 out_path"));
-        // frames 必填且非空
-        EXPECT_TRUE(has_text(ImageTool::image_stitch(json{{"out_path", out}}.dump()),
-                             "缺少数组参数 frames"));
+        // name 必填
         EXPECT_TRUE(has_text(
-            ImageTool::image_stitch(json{{"out_path", out}, {"frames", json::array()}}.dump()),
-            "frames 不能为空"));
-        // 帧项必须是路径字符串:数字、对象、空串都不收
-        EXPECT_TRUE(has_text(
-            ImageTool::image_stitch(json{{"out_path", out}, {"frames", json::array({123})}}.dump()),
-            "必须是非空的图片路径字符串"));
+            ImageTool::image_stitch(json{{"frame_ids", json::array({img_id})}}.dump(), ctx),
+            "缺少非空的字符串参数 name"));
+        // frame_ids 必填且非空
+        EXPECT_TRUE(has_text(ImageTool::image_stitch(json{{"name", "out"}}.dump(), ctx),
+                             "缺少数组参数 frame_ids"));
+        EXPECT_TRUE(has_text(ImageTool::image_stitch(
+                                 json{{"name", "out"}, {"frame_ids", json::array()}}.dump(), ctx),
+                             "frame_ids 不能为空"));
+        // 帧项必须是 id 字符串:数字、对象、空串都不收
+        EXPECT_TRUE(
+            has_text(ImageTool::image_stitch(
+                         json{{"name", "out"}, {"frame_ids", json::array({123})}}.dump(), ctx),
+                     "必须是非空的索引 id"));
         EXPECT_TRUE(has_text(
             ImageTool::image_stitch(
-                json{{"out_path", out}, {"frames", json::array({json{{"path", img}}})}}.dump()),
-            "必须是非空的图片路径字符串"));
-        EXPECT_TRUE(has_text(
-            ImageTool::image_stitch(json{{"out_path", out}, {"frames", json::array({""})}}.dump()),
-            "必须是非空的图片路径字符串"));
-        // 3 通道帧被拒
-        const std::string rgb3 = dir.file("rgb3.png");
-        ASSERT_TRUE(make_solid(rgb3, 8, 8, 3, 10, 20, 30, 255));
-        EXPECT_TRUE(has_text(ImageTool::image_stitch(
-                                 json{{"out_path", out}, {"frames", json::array({rgb3})}}.dump()),
-                             "没有 alpha"));
-        // 网格放不下
-        EXPECT_TRUE(has_text(
-            ImageTool::image_stitch(json{
-                {"out_path", out}, {"frames", json::array({img, img})}, {"rows", 1}, {"cols", 1}}
-                                        .dump()),
-            "网格放不下"));
-        // auto_trim 类型
+                json{{"name", "out"}, {"frame_ids", json::array({json{{"id", img_id}}})}}.dump(),
+                ctx),
+            "必须是非空的索引 id"));
         EXPECT_TRUE(
-            has_text(ImageTool::image_stitch(json{
-                         {"out_path", out}, {"frames", json::array({img})}, {"auto_trim", "yes"}}
-                                                 .dump()),
-                     "auto_trim 必须是 true 或 false"));
+            has_text(ImageTool::image_stitch(
+                         json{{"name", "out"}, {"frame_ids", json::array({""})}}.dump(), ctx),
+                     "必须是非空的索引 id"));
+        // name 只能是文件名,带路径会被拒
+        EXPECT_TRUE(has_text(
+            ImageTool::image_stitch(
+                json{{"name", "../escape"}, {"frame_ids", json::array({img_id})}}.dump(), ctx),
+            "不带路径"));
+        // 网格放不下
+        EXPECT_TRUE(
+            has_text(ImageTool::image_stitch(json{{"name", "out"},
+                                                  {"frame_ids", json::array({img_id, img_id})},
+                                                  {"rows", 1},
+                                                  {"cols", 1}}
+                                                 .dump(),
+                                             ctx),
+                     "网格放不下"));
+        // auto_trim 类型
+        EXPECT_TRUE(has_text(
+            ImageTool::image_stitch(
+                json{{"name", "out"}, {"frame_ids", json::array({img_id})}, {"auto_trim", "yes"}}
+                    .dump(),
+                ctx),
+            "auto_trim 必须是 true 或 false"));
 
         // 正常:两帧拼 1x2
         const json stitch_args = {
-            {"out_path", out},
-            {"frames", json::array({img, img})},
+            {"name", "out"},
+            {"frame_ids", json::array({img_id, img_id})},
             {"rows", 1},
             {"cols", 2},
         };
-        const std::string ok = text_of(ImageTool::image_stitch(stitch_args.dump()));
+        const std::string ok = text_of(ImageTool::image_stitch(stitch_args.dump(), ctx));
         EXPECT_TRUE(starts_with(ok, "已拼接")) << ok;
         EXPECT_NE(ok.find("16x8"), std::string::npos) << ok;
-        EXPECT_TRUE(std::filesystem::exists(encoding::to_path(out)));
+        // 生成的图落在工作目录的 d/ 下
+        EXPECT_TRUE(std::filesystem::exists(encoding::to_path(dir.file("d/out.png"))));
     }
 }
 
 // ===========================================================================
-// 9. interaction_tool:回调注入与参数校验
+// 7. interaction_tool:回调注入与参数校验
 //
 // 这两个工具的终端部分由上层回调提供,所以塞一个假回调就能把整条链路跑通,
 // 不需要控制台,也不依赖 CLI。
@@ -1171,4 +1004,215 @@ TEST(InteractionTest, SummaryRejectsEmptyOrOversizedBody)
     // 上限 150 字节,多一个字节就该拒
     const std::string big(151, 'a');
     EXPECT_TRUE(has_text(InteractionTool::report_summary(json{{"body", big}}.dump(), ctx), "超过"));
+}
+
+// ===========================================================================
+// 8. file_index:工作目录索引
+//
+// 只测"能看见什么"和"新文件落在哪"这两层:id 稳不稳、扫描的增删对不对、
+// 登记出来的路径有没有跑出工作目录。描述是用户给的,测试里直接当字符串塞进去
+// ===========================================================================
+
+TEST(FileIndexTest, IdIsStableAndCaseSensitive)
+{
+    TempDir dir;
+    file_index::FileIndex index;
+    ASSERT_TRUE(index.open(dir.root()));
+
+    auto first = index.register_image("hero_idle");
+    ASSERT_TRUE(first) << first.detail;
+    EXPECT_TRUE(starts_with(first.value.id, "hero_idle_")) << first.value.id;
+    EXPECT_NE(first.value.abs_path.find("/generated_images_/hero_idle.png"), std::string::npos)
+        << first.value.abs_path;
+
+    // 同名再登记还是同一个 id,不会多出一条记录
+    auto again = index.register_image("hero_idle");
+    ASSERT_TRUE(again);
+    EXPECT_EQ(again.value.id, first.value.id);
+
+    auto page = index.list(false, 10);
+    ASSERT_TRUE(page);
+    EXPECT_EQ(page.value.total, 1);
+
+    // id 区分大小写:抄成大写就查不到
+    std::string upper = first.value.id;
+    std::transform(upper.begin(),
+                   upper.end(),
+                   upper.begin(),
+                   [](char c)
+                   { return static_cast<char>(std::toupper(static_cast<unsigned char>(c))); });
+    auto found = index.find_many({upper});
+    ASSERT_TRUE(found);
+    EXPECT_TRUE(found.value.empty());
+}
+
+TEST(FileIndexTest, ScanAddsAndRemoves)
+{
+    TempDir dir;
+
+    ASSERT_TRUE(make_solid(dir.file("a.png"), 4, 4, 4, 1, 2, 3, 255));
+    ASSERT_TRUE(make_solid(dir.file("b.png"), 6, 6, 4, 1, 2, 3, 255));
+
+    // 后缀是 png 但内容不是:read_size 失败,不该进索引
+    {
+        std::ofstream f(encoding::to_path(dir.file("fake.png")), std::ios::binary);
+        f << "not a png";
+    }
+
+    file_index::FileIndex index;
+    ASSERT_TRUE(index.open(dir.root()));
+
+    // 第一次:两个真 png 进索引,fake.png 的 read_size 失败,不收
+    ASSERT_TRUE(index.scan());
+
+    auto page = index.list(false, 10);
+    ASSERT_TRUE(page);
+    EXPECT_EQ(page.value.total, 2);
+    EXPECT_EQ(page.value.missing, 2);  // 描述都是空的
+
+    // 再扫一遍:数量不变
+    ASSERT_TRUE(index.scan());
+    auto again = index.list(false, 10);
+    ASSERT_TRUE(again);
+    EXPECT_EQ(again.value.total, 2);
+
+    // 写一条描述,然后把那个文件删掉
+    ASSERT_TRUE(index.set_descriptions({{page.value.items[0].id, "第一张"}}));
+    std::filesystem::remove(encoding::to_path(dir.file("a.png")));
+
+    ASSERT_TRUE(index.scan());
+    auto after = index.list(false, 10);
+    ASSERT_TRUE(after);
+    EXPECT_EQ(after.value.total, 1);
+
+    // 描述跟着记录一起没了
+    auto left = index.find_many({page.value.items[0].id});
+    ASSERT_TRUE(left);
+    EXPECT_TRUE(left.value.empty());
+}
+
+TEST(FileIndexTest, MissingIdFails)
+{
+    TempDir dir;
+
+    file_index::FileIndex index;
+    ASSERT_TRUE(index.open(dir.root()));
+
+    auto added = index.register_image("hero_idle");
+    ASSERT_TRUE(added);
+
+    // 截掉后两位就不再是任何一条记录
+    const std::string cut = added.value.id.substr(0, added.value.id.size() - 2);
+    auto r = index.locate(cut);
+    EXPECT_FALSE(r);
+    EXPECT_NE(r.detail.find(cut), std::string::npos) << r.detail;
+}
+
+// 生成的图固定落 generated_images_/,name 只能是文件名 —— 这是"锁死在工作目录"的唯一保证
+TEST(FileIndexTest, RegisterImageStaysInOutputDir)
+{
+    TempDir dir;
+    file_index::FileIndex index;
+    ASSERT_TRUE(index.open(dir.root()));
+
+    auto ok = index.register_image("hero_atlas");
+    ASSERT_TRUE(ok) << ok.detail;
+    EXPECT_NE(ok.value.abs_path.find("/generated_images_/hero_atlas.png"), std::string::npos)
+        << ok.value.abs_path;
+
+    // 已经带 .png 的不再补一个
+    auto ext = index.register_image("boss.png");
+    ASSERT_TRUE(ext);
+    EXPECT_NE(ext.value.abs_path.find("/generated_images_/boss.png"), std::string::npos)
+        << ext.value.abs_path;
+
+    EXPECT_FALSE(index.register_image("hero/atlas"));
+    EXPECT_FALSE(index.register_image("../escape"));
+    EXPECT_FALSE(index.register_image(""));
+}
+
+// 拆帧产物落 sprite_anim_frames_/<源图主干>/,按 _01 … _99 补零,顺序就是帧序
+TEST(FileIndexTest, RegisterFramesUsesSourceStem)
+{
+    TempDir dir;
+    ASSERT_TRUE(make_solid(dir.file("hero_atlas.png"), 8, 8, 4, 1, 2, 3, 255));
+
+    file_index::FileIndex index;
+    ASSERT_TRUE(index.open(dir.root()));
+    ASSERT_TRUE(index.scan());
+
+    auto page = index.list(false, 10);
+    ASSERT_TRUE(page);
+    ASSERT_EQ(page.value.items.size(), 1u);
+    const std::string src = page.value.items[0].id;
+
+    auto slots = index.register_frames(src, 3);
+    ASSERT_TRUE(slots) << slots.detail;
+    ASSERT_EQ(slots.value.size(), 3u);
+    EXPECT_NE(slots.value[0].abs_path.find("/sprite_anim_frames_/hero_atlas/hero_atlas_01.png"),
+              std::string::npos)
+        << slots.value[0].abs_path;
+    EXPECT_NE(slots.value[2].abs_path.find("hero_atlas_03.png"), std::string::npos)
+        << slots.value[2].abs_path;
+
+    // 帧名只有两位,超过 99 落不到同一套命名里
+    EXPECT_FALSE(index.register_frames(src, 0));
+    EXPECT_FALSE(index.register_frames(src, 100));
+    EXPECT_FALSE(index.register_frames("nope_00000000", 3));
+}
+
+// 登记时文件还没写,宽高是 0;写完盘调 update_size 补上
+TEST(FileIndexTest, UpdateSizeReadsBackFromDisk)
+{
+    TempDir dir;
+    file_index::FileIndex index;
+    ASSERT_TRUE(index.open(dir.root()));
+
+    auto slot = index.register_image("boss");
+    ASSERT_TRUE(slot) << slot.detail;
+
+    auto before = index.find_many({slot.value.id});
+    ASSERT_TRUE(before);
+    ASSERT_EQ(before.value.size(), 1u);
+    EXPECT_EQ(before.value[0].width, 0);
+    EXPECT_EQ(before.value[0].height, 0);
+
+    std::filesystem::create_directories(encoding::to_path(dir.file("generated_images_")));
+    ASSERT_TRUE(make_solid(slot.value.abs_path, 6, 4, 4, 1, 2, 3, 255));
+
+    ASSERT_TRUE(index.update_size(slot.value.id));
+
+    auto after = index.find_many({slot.value.id});
+    ASSERT_TRUE(after);
+    ASSERT_EQ(after.value.size(), 1u);
+    EXPECT_EQ(after.value[0].width, 6);
+    EXPECT_EQ(after.value[0].height, 4);
+}
+
+TEST(FileIndexTest, SetDescriptionsBatch)
+{
+    TempDir dir;
+    ASSERT_TRUE(make_solid(dir.file("a.png"), 4, 4, 4, 1, 2, 3, 255));
+    ASSERT_TRUE(make_solid(dir.file("b.png"), 4, 4, 4, 1, 2, 3, 255));
+
+    file_index::FileIndex index;
+    ASSERT_TRUE(index.open(dir.root()));
+    ASSERT_TRUE(index.scan());
+
+    auto page = index.list(false, 10);
+    ASSERT_TRUE(page);
+    ASSERT_EQ(page.value.items.size(), 2u);
+
+    auto n = index.set_descriptions({
+        {page.value.items[0].id, "蓝发角色待机"},
+        {page.value.items[1].id, "红发角色待机"},
+        {"nope_00000000", "不存在的"},
+    });
+    ASSERT_TRUE(n);
+    EXPECT_EQ(n.value, 2);  // 不存在的 id 不算
+
+    auto after = index.list(true, 10);
+    ASSERT_TRUE(after);
+    EXPECT_EQ(after.value.missing, 0);
+    EXPECT_TRUE(after.value.items.empty());
 }

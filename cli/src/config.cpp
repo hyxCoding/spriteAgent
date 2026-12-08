@@ -114,10 +114,9 @@ void parse_llm_config(const nlohmann::json& root, AppConfig& cfg, ConfigReport& 
     }
     cfg.chat = chat - 1;
 
-    // 三个外部模型:没写就跟随 chat,写了但非法只警告
+    // 两个外部模型:没写就跟随 chat,写了但非法只警告
     cfg.vision = pick_index(root, "vision", n, report.warnings);
     cfg.image_gen = pick_index(root, "image_gen", n, report.warnings);
-    cfg.subagent = pick_index(root, "subagent", n, report.warnings);
 }
 
 void parse_mcp_servers(const nlohmann::json& root,
@@ -200,7 +199,7 @@ void apply(const AppConfig& cfg, Agent& agent, mcp::McpRegistry& registry)
     agent.set_clients(std::move(clients));
     agent.switch_client(cfg.chat);
 
-    // 三个外部模型:配置里写了才覆盖,没写跟随当前对话客户端
+    // 两个外部模型:配置里写了才覆盖,没写跟随当前对话客户端
     const auto pick = [&agent](int index) -> const LLMClient*
     {
         if (index < 0 || index >= agent.client_count())
@@ -212,8 +211,6 @@ void apply(const AppConfig& cfg, Agent& agent, mcp::McpRegistry& registry)
         agent.set_vision_client(*c);
     if (const LLMClient* c = pick(cfg.image_gen))
         agent.set_image_gen_client(*c);
-    if (const LLMClient* c = pick(cfg.subagent))
-        agent.set_subagent_client(*c);
 
     registry.set_servers(cfg.servers);
 }

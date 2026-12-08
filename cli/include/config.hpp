@@ -33,7 +33,6 @@ struct AppConfig
     int chat = 0;
     int vision = -1;
     int image_gen = -1;
-    int subagent = -1;
 
     std::vector<mcp::ServerConfig> servers;
 };
@@ -48,7 +47,7 @@ struct ConfigReport
 
 // ---------- 纯函数:不碰文件,测试直接喂 json ----------
 
-// 从配置文件的 llm 段填 models / chat / 三个外部模型索引
+// 从配置文件的 llm 段填 models / chat / 两个外部模型索引
 void parse_llm_config(const nlohmann::json& root, AppConfig& cfg, ConfigReport& report);
 
 // 从配置文件的 mcp 段填 servers,不可用的条目进 warnings

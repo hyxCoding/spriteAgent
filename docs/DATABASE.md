@@ -22,6 +22,10 @@
 
 `title` 是短标签，默认截取自首轮问题、能改。
 
+`workspace` 是会话绑定的工作目录，每次 `commit_turn` 跟着刷新：会话中途 `/cd` 换过目录，
+下次 `/resume` 恢复的是最后那个。存绝对路径（正斜杠 UTF-8），空串表示没设过。
+目录可能已经被删掉或挪走，所以恢复失败只警告，不挡会话恢复。
+
 ### turns
 
 Q 和 A 在同一行，因为"一轮结束写一次"本身就是原子的，一行 INSERT 最简单。
@@ -52,6 +56,7 @@ PRAGMA journal_mode = WAL;
 CREATE TABLE IF NOT EXISTS sessions (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,   -- 对外可见的稳定 id
     title      TEXT    NOT NULL DEFAULT '',         -- 短标签
+    workspace  TEXT    NOT NULL DEFAULT '',         -- 会话绑定的工作目录
     created_at INTEGER NOT NULL,                    -- unix 秒，UTC
     updated_at INTEGER NOT NULL
 ) STRICT;
@@ -161,3 +166,49 @@ COMMIT;
 | 每轮上下文快照 | 存储 O(n²)，且没有回滚到第 N 轮的需求 |
 | `model` 列 | 可后加，`ALTER TABLE ADD COLUMN` 成本为零，不必现在设计 |
 | 压缩元数据（被覆盖的 seq 区间、保留的消息） | 上下文整体落盘后，这些指针没有存在的必要 |
+
+## 另一份库：工作目录索引
+
+`<cwd>/.spriteAgent/index.db` 是独立的第二个库，和会话库没有任何引用关系：
+换工作目录就换一份索引，会话历史不受影响。
+
+```sql
+CREATE TABLE IF NOT EXISTS files (
+    id          TEXT PRIMARY KEY,          -- <文件名主干>_<fnv1a32(rel_path) 8 位 hex>
+    rel_path    TEXT NOT NULL UNIQUE,      -- 正斜杠，相对工作目录
+    width       INTEGER NOT NULL,
+    height      INTEGER NOT NULL,
+    description TEXT NOT NULL DEFAULT ''
+) STRICT;
+```
+
+PRAGMA 和会话库同一套：`journal_mode=WAL`、`synchronous=NORMAL`、`busy_timeout=5000`。
+不设 `page_size`（行只有几十字节，用不上 4KB 页），也不设 `wal_autocheckpoint`
+（索引的写入量比上下文小几个数量级）。
+
+`rel_path` 上的 UNIQUE 是去重的唯一手段：同一路径重复扫描不会新增行。
+`id` 按相对路径哈希，原地改图不会变；`id` 查询区分大小写，正好走主键索引。
+
+扫描每次都读文件头拿宽高，和库里对不上就 UPDATE —— 原地 resize 之后索引里的尺寸跟着变。
+增删改包在一个事务里 —— 不开事务逐条 INSERT，几千个文件就是几千次 fsync。
+磁盘上没了的记录直接 `DELETE`，不留软删除标记；描述跟着记录一起没。
+
+### 新文件落在哪
+
+路径规则写死在 `FileIndex` 里，工具层不拼路径：
+
+| 谁产出的 | 落点 |
+| --- | --- |
+| `generate_image` / `image_stitch` | `<cwd>/generated_images_/<name>.png` |
+| `image_split_frames` | `<cwd>/sprite_anim_frames_/<源图主干>/<源图主干>_01.png … _99.png` |
+
+写入分三步，对应索引的三个方法：
+
+1. `register_image(name)` / `register_frames(id, count)` —— 先插一行，宽高记 0，
+   返回 `{id, path}`。文件这时还不存在。
+2. 工具按返回的 path 写盘。
+3. `update_size(id)` —— 读文件头把宽高补进那一行。
+
+先登记后写盘，是为了让新 ID 在同一轮里就能用（拆帧 → 拼回这条流程靠它）。
+写盘失败时库里会留一行宽高为 0 的记录，下一轮扫描发现文件不在，直接删掉。
+

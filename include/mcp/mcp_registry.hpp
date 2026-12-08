@@ -15,7 +15,7 @@ namespace mcp
 
 class McpClient;
 
-// 全局 MCP 仓库。子代理是现场造出来的,传引用不现实,所以用单例。
+// 全局 MCP 仓库。连接是进程级的,Agent 每轮从里面取当前快照。
 // 和 Tools 不同:Tools 是"每个 Agent 一张表",这里管进程内唯一的连接池。
 //
 // 只有两个真相:Entry::tools 是"加载了什么",cfg.enabled 是"放不放行"。

@@ -28,9 +28,13 @@ class Image
     Image& operator=(const Image& other);
     Image& operator=(Image&& other) noexcept;
 
-    // 直接写像素到文件,格式按扩展名选(png/jpg/bmp/tga),认不出按 png
+    // 直接写像素到文件。只写 png,不看扩展名;通道数必须是 4
     static bool
     save(int w, int h, int channels, const unsigned char* data, const std::string& path);
+
+    // 只读文件头的 24 字节拿宽高,不解码像素。
+    // 文件短于一个完整的 IHDR、签名不对、或尺寸超上限时返回 false
+    static bool read_size(const std::string& path, int& w, int& h);
 
     [[nodiscard]] bool load(const std::string& path);
     [[nodiscard]] bool save(const std::string& path) const;
@@ -47,10 +51,7 @@ class Image
     {
         return m_channels;
     }
-    bool hasAlpha() const
-    {
-        return m_channels == 4;
-    }
+
     bool empty() const
     {
         return !m_is_valid;
@@ -71,7 +72,7 @@ class Image
     bool scale(float scale_x, float scale_y);  // 按比例缩放
     bool trim();                               // 按 alpha 裁掉四周空白,要求 4 通道
 
-    std::vector<Image> crop_by_rects(const std::vector<Rect>& rects);
+    std::vector<Image> crop_by_rects(const std::vector<Rect>& rects) const;
 
    private:
     struct StbiImageDeleter

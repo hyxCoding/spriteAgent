@@ -53,3 +53,27 @@
 日期:2026/11/29
 改动:加入交互工具，包括模型总结，模型提问，命令执行询问等。
 代价:依赖上层注入,没注入工具就不可用。
+
+编号:11
+日期:2026/11/30
+改动:帧对齐拆成两步。image_register_bounds 换成 image_split_frames(只拆帧、逐帧落盘成
+<文件名>_01.png…,原图不动),拼接复用已有的 image_stitch。sprite 层新增 split_frames,
+只算不写盘,返回帧 + 建议行列数。
+代价:一次对齐变成两次工具调用;中间多出 N 个单帧文件,默认放在输入图旁边的 <文件名>_frames/;
+拆完不再自动回写原图,要手动调 image_stitch。
+
+编号:12
+日期:2026/12/8
+改动:这一阶段把程序收成"只看一个工作目录里 png 的精灵图工具"。
+1) 只留 png。stb 加 STBI_ONLY_PNG,Image 只写 png 编码器;扩展名判断收敛到入口,
+Image::save 不再判。
+2) 砍能力。删 run_shell(含 ShellPolicy / ShellTool)、read_file / write_file /
+edit_file、ProcessRunner、spawn_subagent、image_crop、image_info。工具数 13 → 12。
+3) 锁进工作目录。新增 index_list /
+index_get / index_set_description;所有图片工具的io路径都锁死在工作目录内
+4) 参数与入口。image_resize 改成 w / h / scale 三个必填(scale=true 按百分比,
+200 = 200%);cli 加 /cd <目录> 和 /pwd;sessions 表加 workspace 列,commit_turn 每次
+刷新,/resume 恢复上下文后自动 set_workspace,打不开只警告、不挡恢复。
+代价:模型看不到文件系统,不能执行命令、读写文本、拆子任务;除 png 外格式全不可用;
+文件移走或改名后描述跟着记录一起删;每轮开头对全部已登记 png 读一次文件头;会话记的是
+绝对路径,目录改名或挪走后恢复失败,只能 /cd 重设。

@@ -1,37 +1,57 @@
 #include "common/file_io.hpp"
 
+#include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <system_error>
 #include <utility>
 
 #include "common/encoding.hpp"
 
+namespace fs = std::filesystem;
+
 namespace file_io
 {
 
-std::int64_t size(const std::string& path)
+bool ensure_parent_dir(const std::string& path, std::string& err)
 {
-    // 走 encoding::to_path:窄字符串在 Windows 上按 ANSI 解释,中文路径会打不开
-    std::ifstream f(encoding::to_path(path), std::ios::binary | std::ios::ate);
-    if (!f)
-        return -1;
-    return static_cast<std::int64_t>(f.tellg());
+    // 中文路径统一走 encoding,别让 filesystem 按 ANSI 解释
+    const fs::path p = encoding::to_path(path);
+    if (p.empty())
+    {
+        err = "路径不是合法的 UTF-8: " + path;
+        return false;
+    }
+    if (!p.has_parent_path())
+        return true;
+
+    std::error_code ec;
+    fs::create_directories(p.parent_path(), ec);  // 已存在不算错
+    if (ec)
+    {
+        err = "无法创建目录 " + encoding::path_to_utf8(p.parent_path()) + ": " + ec.message();
+        return false;
+    }
+    return true;
 }
 
 Result<std::string> read_all(const std::string& path, std::size_t max_bytes)
 {
-    const std::int64_t bytes = size(path);
-    if (bytes < 0)
+    const fs::path p = encoding::to_path(path);
+
+    std::error_code ec;
+    const auto bytes = fs::file_size(p, ec);
+    if (ec)
         return make_error<std::string>(Err::ToolFailed, "无法打开文件: " + path);
 
-    if (static_cast<std::size_t>(bytes) > max_bytes)
+    if (bytes > max_bytes)
     {
         return make_error<std::string>(Err::ToolFailed,
                                        "文件太大(" + std::to_string(bytes) + " 字节),超过 "
                                            + std::to_string(max_bytes) + " 字节上限");
     }
 
-    std::ifstream f(encoding::to_path(path), std::ios::binary);
+    std::ifstream f(p, std::ios::binary);
     if (!f)
         return make_error<std::string>(Err::ToolFailed, "无法打开文件: " + path);
 

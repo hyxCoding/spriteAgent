@@ -12,9 +12,6 @@ namespace sprite
 
 bool alpha_connected_bounds(const Image& src, std::vector<Rect>& out)
 {
-    if (src.empty() || !src.hasAlpha())
-        return false;
-
     const int w = src.width();
     const int h = src.height();
     const int ch = src.channels();
@@ -60,9 +57,9 @@ bool alpha_connected_bounds(const Image& src, std::vector<Rect>& out)
                 max_x = std::max(max_x, cx);
                 max_y = std::max(max_y, cy);
 
-                const int dx[4] = {-1, 1, 0, 0};
-                const int dy[4] = {0, 0, -1, 1};
-                for (int i = 0; i < 4; ++i)
+                const int dx[8] = {-1, 1, 0, 0, -1, -1, 1, 1};
+                const int dy[8] = {0, 0, -1, 1, -1, 1, -1, 1};
+                for (int i = 0; i < 8; ++i)
                 {
                     const int nx = cx + dx[i];
                     const int ny = cy + dy[i];
@@ -125,32 +122,36 @@ int sort_frames(std::vector<Rect>& bounds)  // 返回cols
     return cols;
 }
 
-bool register_bounds(const std::string& path,
-                     std::function<void(const Image&, std::vector<Rect>&)> merge)
+bool split_frames(const Image& src,
+                  std::function<void(const Image&, std::vector<Rect>&)> merge,
+                  std::vector<Image>& frames,
+                  int& rows,
+                  int& cols)
 {
-    if (path.empty())
-        return false;
-
-    Image src;
-    if (!src.load(path) || !src.hasAlpha())
-        return false;
+    frames.clear();
+    rows = 0;
+    cols = 0;
 
     // 包围盒
     std::vector<Rect> bounds;
     if (!alpha_connected_bounds(src, bounds))
         return false;
 
-    if (bounds.empty())  // 透明精灵图直接当对齐成功
-        return true;
+    if (bounds.empty())  // 整张图都是透明的,没有可拆的帧
+        return false;
 
     merge(src, bounds);  // 视觉模型合并包围盒
 
-    int cols = sort_frames(bounds);
-    int rows = static_cast<int>(bounds.size() + cols - 1) / cols;
+    cols = sort_frames(bounds);
+    if (cols <= 0)
+        return false;
 
-    const std::vector<Image> cropped = src.crop_by_rects(bounds);
+    const int n = static_cast<int>(bounds.size());
+    rows = (n + cols - 1) / cols;
 
-    return stitch(cropped, path, rows, cols, false);
+    // 按包围盒逐帧裁出来,顺序就是 sort_frames 排好的阅读顺序
+    frames = src.crop_by_rects(bounds);
+    return !frames.empty();
 }
 
 bool stitch(
@@ -159,7 +160,7 @@ bool stitch(
     if (frames.empty() || rows <= 0 || cols <= 0)
         return false;
 
-    // 图集固定 4 通道,通道数不用再算
+    // 图集固定 4 通道
     constexpr std::size_t ch = 4;
     const std::size_t grid = static_cast<std::size_t>(rows) * static_cast<std::size_t>(cols);
     const std::size_t count = std::min(frames.size(), grid);
@@ -175,10 +176,6 @@ bool stitch(
         Image frame = frames[i];
         if (frame.empty())
             continue;
-
-        // 图集固定 4 通道,不做转换
-        if (!frame.hasAlpha())
-            return false;
 
         if (auto_trim)
         {
@@ -203,11 +200,6 @@ bool stitch(
 
     const std::size_t merged_w = static_cast<std::size_t>(cols) * static_cast<std::size_t>(cell_w);
     const std::size_t merged_h = static_cast<std::size_t>(rows) * static_cast<std::size_t>(cell_h);
-    if (merged_w > static_cast<std::size_t>(Image::MAX_IMAGE_DIMENSION)
-        || merged_h > static_cast<std::size_t>(Image::MAX_IMAGE_DIMENSION))
-    {
-        return false;  // 拼出来超出单图上限,提前拦住,别先分配再失败
-    }
 
     std::vector<unsigned char> merged(merged_w * merged_h * ch, 0);
 

@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <ctime>
+#include <filesystem>
 #include <functional>
 #include <iostream>
 #include <map>
@@ -10,6 +11,7 @@
 #include <vector>
 
 #include "agent.hpp"
+#include "common/encoding.hpp"
 #include "common/str_util.hpp"
 #include "db/history_db.hpp"
 #include "mcp/mcp_registry.hpp"
@@ -17,6 +19,8 @@
 
 namespace
 {
+
+namespace fs = std::filesystem;
 
 // rest 是命令名之后的整行剩余内容(已去掉首尾空白),路径类命令直接拿它当地址
 using Handler = std::function<Command::Result(Command::Env&, const std::string& rest)>;
@@ -72,6 +76,8 @@ Command::Result do_help(Command::Env&, const std::string&)
                  "  /?                 显示这份帮助\n"
                  "  /models            列出全部模型及序号\n"
                  "  /model <序号>      切换模型\n"
+                 "  /cd <目录>         切换工作目录,图片工具的根\n"
+                 "  /pwd               显示当前工作目录\n"
                  "  /mcp               查看 MCP server 状态和工具数\n"
                  "  /mcp on|off <名>   启用 / 停用某个 server(不重连)\n"
                  "  /mcp reload [名]   重连并重拉工具列表,不写名字就是全部\n"
@@ -79,7 +85,7 @@ Command::Result do_help(Command::Env&, const std::string&)
                  "  /tools             列出内置工具及开关\n"
                  "  /tools on|off <名> 启用 / 停用某个内置工具\n"
                  "  /sessions          列出历史会话\n"
-                 "  /resume <id>       切到某个会话,打印历史并恢复上下文\n"
+                 "  /resume <id>       切到某个会话,打印历史、恢复上下文和工作目录\n"
                  "  /new               开新会话,清空当前上下文\n"
                  "  /delete <id>       删除某个会话(不可恢复)\n"
                  "  /exit              退出\n";
@@ -117,6 +123,58 @@ Command::Result do_model(Command::Env& c, const std::string& rest)
     // 模型名只留最后一段,去掉 deepseek-ai/ 这类厂商前缀
     std::cout << "模型已经切换为 " << str::after_last_slash(agent.current_client().config.model)
               << "\n";
+    return Command::Result::Handled;
+}
+
+// /cd 换工作目录。图片工具只认这个目录下的索引,换掉就等于换了个世界
+Command::Result do_cd(Command::Env& c, const std::string& rest)
+{
+    if (rest.empty())
+    {
+        std::cout << "用法: /cd <目录>\n";
+        return Command::Result::Handled;
+    }
+
+    // 相对路径按当前工作目录算;还没设过就按进程目录算
+    fs::path p = encoding::to_path(rest);
+    if (p.empty())
+    {
+        std::cout << "路径无效: " << rest << "\n";
+        return Command::Result::Handled;
+    }
+
+    if (p.is_relative())
+    {
+        const std::string& base = c.agent.workspace();
+        if (base.empty())
+        {
+            std::error_code ec;
+            p = fs::absolute(p, ec);
+        }
+        else
+        {
+            p = encoding::to_path(base) / p;
+        }
+    }
+
+    auto r = c.agent.set_workspace(encoding::path_to_utf8(p));
+    if (!r)
+    {
+        std::cout << "切换失败: " << r.detail << "\n";
+        return Command::Result::Handled;
+    }
+
+    std::cout << "工作目录: " << c.agent.workspace() << "\n";
+    return Command::Result::Handled;
+}
+
+Command::Result do_pwd(Command::Env& c, const std::string&)
+{
+    const std::string& dir = c.agent.workspace();
+    if (dir.empty())
+        std::cout << "未设置工作目录(用 /cd 设置,否则图片工具不可用)\n";
+    else
+        std::cout << dir << "\n";
     return Command::Result::Handled;
 }
 
@@ -285,7 +343,7 @@ Command::Result do_sessions(Command::Env& c, const std::string&)
     return Command::Result::Handled;
 }
 
-// /resume 先打印历史 QA,再把上下文整份换掉。
+// /resume 先打印历史 QA,再把上下文整份换掉,最后恢复会话记的工作目录。
 // 上下文读不出来就不切 —— 半截上下文继续跑会把库写坏
 Command::Result do_resume(Command::Env& c, const std::string& rest)
 {
@@ -323,13 +381,30 @@ Command::Result do_resume(Command::Env& c, const std::string& rest)
         return Command::Result::Handled;
     }
 
-    // usage 先取出来,messages 紧接着被 move
+    // usage 和 workspace 先取出来,messages 紧接着被 move
     const int usage = ctx.value.usage;
+    const std::string workspace = ctx.value.workspace;
+
     c.agent.set_context(std::move(ctx.value.messages));
     c.agent.set_usage(usage);
     c.current = id;
 
     std::cout << "已切到会话 " << id << ",历史 " << turns.value.size() << " 轮\n";
+
+    // 工作目录跟着会话走。目录可能已经被删掉或挪走,打不开只警告,不挡恢复
+    if (!workspace.empty())
+    {
+        if (auto r = c.agent.set_workspace(workspace); !r)
+        {
+            std::cout << "工作目录 " << workspace << " 打不开: " << r.detail << "\n";
+            if (!c.agent.workspace().empty())
+                std::cout << "仍使用: " << c.agent.workspace() << "(可用 /cd 重设)\n";
+        }
+        else
+        {
+            std::cout << "工作目录: " << c.agent.workspace() << "\n";
+        }
+    }
     for (const auto& t : turns.value)
     {
         std::cout << "你: " << t.question << "\n";
@@ -343,6 +418,7 @@ Command::Result do_new(Command::Env& c, const std::string&)
 {
     c.agent.set_context(std::vector<msg::Message>{});
     c.agent.set_usage(0);  // 新会话的用量从零开始,别拿上个会话的额度去判压缩
+    c.agent.reset_workspace();
     c.current = 0;
     std::cout << "已开始新会话,上下文已清空\n";
     return Command::Result::Handled;
@@ -418,6 +494,8 @@ Command::Result Command::handle(const std::string& input, Env env)
         {"/?", do_help},
         {"/models", do_models},
         {"/model", do_model},
+        {"/cd", do_cd},
+        {"/pwd", do_pwd},
         {"/mcp", do_mcp},
         {"/tools", do_tools},
         {"/sessions", do_sessions},

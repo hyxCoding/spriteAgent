@@ -7,21 +7,11 @@
 
 #include "tools/calculator.hpp"
 #include "tools/image_tool.hpp"
+#include "tools/index_tool.hpp"
 #include "tools/interaction_tool.hpp"
-#include "tools/io_tools.hpp"
-#include "tools/shell_tool.hpp"
 
 namespace
 {
-
-// shell 工具要跨调用保留状态(并发计数、策略),所以用函数内静态实例
-ShellTool& shell_tool()
-{
-    static ProcessRunner runner(/*max_concurrent=*/4, /*max_output=*/32 * 1024);
-    static ShellPolicy policy;
-    static ShellTool tool(runner, policy);
-    return tool;
-}
 
 // 不关心调用环境的工具包一层,把第二个参数丢掉
 template <typename F>
@@ -48,111 +38,80 @@ std::vector<std::shared_ptr<const ToolEntry>> make_builtin_entries()
 {
     std::vector<std::shared_ptr<const ToolEntry>> out;
 
-    // 名字只能用字母/数字/下划线(OpenAI 的 function name 规则),所以不用 :: 分隔
     out.push_back(make_entry(
         "calculator_add",
         "对两个整数求和,返回和的字符串形式",
         R"({"type":"object","properties":{"a":{"type":"integer","description":"第一个加数"},"b":{"type":"integer","description":"第二个加数"}},"required":["a","b"]})",
         plain(Calculator::add)));
 
-    // 这两个要走外部注入的视觉 / 生图模型,所以直接吃 ctx
+    // 这三个要走外部注入的视觉 / 生图模型,所以直接吃 ctx
     out.push_back(make_entry(
         "recognize_image",
-        "读取本地图片并按要求调用视觉模型处理,返回图片识别结果",
-        R"({"type":"object","properties":{"path":{"type":"string","description":"本地图片文件路径"},"requirement":{"type":"string","description":"图片处理要求,例如描述图片内容或识别其中的文字"}},"required":["path","requirement"]})",
+        "让视觉模型看一张已索引的 png 并按要求处理,返回识别结果。只接受索引 id,不接受路径",
+        R"({"type":"object","properties":{"id":{"type":"string","description":"图片索引 ID"},"requirement":{"type":"string","description":"图片处理要求,例如描述图片内容或识别其中的文字"}},"required":["id","requirement"]})",
         ImageTool::recognize_image));
 
-    // 生图和识图都是单轮多模态、用完即弃:结果直接落盘,上下文里只留 out_path。
+    // 生图和识图都是单轮多模态、用完即弃:结果直接落盘,上下文里只留新 id。
     // 用不用它由任务复杂度决定 —— 元素多、要具体构图时才用
     out.push_back(make_entry(
         "generate_image",
-        "生成或修改图片并保存到本地。给了 image_paths 就是图生图(按这些图改或参考),"
-        "不给就是纯文生图。元素多、需要具体构图或画风时才用它;简单图形、纯色块、"
-        "规则图案用代码画更可控。输出统一为 png,"
-        "out_path 必须以 .png 结尾",
-        R"({"type":"object","properties":{"prompt":{"type":"string","description":"图片描述,越具体越好:主体、动作、视角、风格、配色、构图"},"image_paths":{"type":"array","items":{"type":"string"},"description":"输入图路径,最多 3 张,只能是 png/jpg/jpeg/webp。给了就是图生图:在这些图的基础上改,或参考它们的风格与构图;不给就是纯文生图"},"out_path":{"type":"string","description":"保存路径,必须以 .png 结尾"},"size":{"type":"string","description":"尺寸,形如 1024x1024 或 1536x1024。省略则用服务端默认"},"background":{"type":"string","description":"背景,transparent 或 opaque。省略则用服务端默认"}},"required":["prompt","out_path"]})",
+        "生成图片并保存到工作目录。给了 image_ids 就是图生图(按这些图改或参考),"
+        "不给就是纯文生图。",
+        R"({"type":"object","properties":{"prompt":{"type":"string","description":"图片描述,越具体越好"},"image_ids":{"type":"array","items":{"type":"string"},"description":"输入图的索引 ID,最多 3 个。"},"name":{"type":"string","description":"输出文件名,不带 .png,例如 hero。"},"size":{"type":"string","description":"尺寸,形如 1024x1024。省略则用服务端默认"},"background":{"type":"string","description":"背景,transparent 或 opaque。省略则用服务端默认"}},"required":["prompt","name"]})",
         ImageTool::generate_image));
 
     // ---------- 图像编辑 ----------
-    // 省略 out_path 就覆盖 path;这些工具只做"调 Image 方法 + 写盘",不做算法
-    out.push_back(make_entry(
-        "image_info",
-        "读取图片的尺寸、通道数、格式和文件大小,不修改文件。裁剪/"
-        "缩放之前先用它确认尺寸,否则坐标只能靠猜",
-        R"({"type":"object","properties":{"path":{"type":"string","description":"图片文件路径"}},"required":["path"]})",
-        plain(ImageTool::image_info)));
-
-    out.push_back(make_entry(
-        "image_crop",
-        "按像素矩形裁剪图片。坐标原点在左上角,x/y 是矩形左上角,w/h "
-        "是宽高,都必须落在图片范围内。省略 out_path 会覆盖原图",
-        R"({"type":"object","properties":{"path":{"type":"string","description":"输入图片路径"},"x":{"type":"integer","description":"裁剪区域左上角横坐标,从 0 开始"},"y":{"type":"integer","description":"裁剪区域左上角纵坐标,从 0 开始"},"w":{"type":"integer","description":"裁剪宽度,单位像素"},"h":{"type":"integer","description":"裁剪高度,单位像素"},"out_path":{"type":"string","description":"输出路径。省略则覆盖 path"}},"required":["path","x","y","w","h"]})",
-        plain(ImageTool::image_crop)));
-
+    // 编辑类工具就地改写 id 指向的图,没有输出参数
     out.push_back(make_entry(
         "image_resize",
-        "缩放图片,二选一:给 w + h 缩到指定像素尺寸,或给 scale_x + scale_y "
-        "按比例缩放。用最近邻插值,适合像素风;放大普通图片会有锯齿。省略 out_path 会覆盖原图",
-        R"({"type":"object","properties":{"path":{"type":"string","description":"输入图片路径"},"w":{"type":"integer","description":"目标宽度,单位像素,需与 h 同时给出"},"h":{"type":"integer","description":"目标高度,单位像素,需与 w 同时给出"},"scale_x":{"type":"number","description":"横向缩放比例,例如 0.5 表示缩小一半,需与 scale_y 同时给出"},"scale_y":{"type":"number","description":"纵向缩放比例,需与 scale_x 同时给出"},"out_path":{"type":"string","description":"输出路径。省略则覆盖 path"}},"required":["path"]})",
-        plain(ImageTool::image_resize)));
+        "缩放图片。w / h / scale 三个都必填,scale 决定怎么解释 w 和 h:"
+        "scale=true 时 w/h 是百分比(200 表示放大到 200%),scale=false 时是目标像素尺寸。"
+        "用最近邻插值,适合像素风;放大普通图片会有锯齿。直接改写原图",
+        R"({"type":"object","properties":{"id":{"type":"string","description":"图片索引 ID"},"w":{"type":"integer","description":"宽度"},"h":{"type":"integer","description":"高度"},"scale":{"type":"boolean","description":"true: w/h 按百分比缩放;false: w/h 是目标像素尺寸"}},"required":["id","w","h","scale"]})",
+        ImageTool::image_resize));
 
     out.push_back(make_entry(
         "image_trim",
-        "按 alpha "
-        "裁掉四周的透明空白,"
-        "只保留实际内容的外接矩形。这是拼接图集、帧对齐之前的标准步骤。图片必须是 4 "
-        "通道(带 alpha)。省略 out_path 会覆盖原图",
-        R"({"type":"object","properties":{"path":{"type":"string","description":"输入图片路径"},"out_path":{"type":"string","description":"输出路径。省略则覆盖 path"}},"required":["path"]})",
-        plain(ImageTool::image_trim)));
+        "按 alpha 裁掉四周的透明空白,只保留实际内容的外接矩形，直接改写原图。",
+        R"({"type":"object","properties":{"id":{"type":"string","description":"图片索引 ID,原地修改"}},"required":["id"]})",
+        ImageTool::image_trim));
 
     out.push_back(make_entry(
         "image_stitch",
-        "把多张图片按网格拼成一张图集。格子尺寸取所有帧里最大的那个,每帧保持原尺寸居中摆放,"
-        "不缩放。所有帧都必须是 4 通道(带 alpha)。out_path 必填",
-        R"({"type":"object","properties":{"frames":{"type":"array","description":"帧列表,按从左到右、从上到下依次摆放。每项是一个图片路径字符串","items":{"type":"string"}},"out_path":{"type":"string","description":"输出图集路径,必填"},"rows":{"type":"integer","description":"行数。省略则按帧数自动计算"},"cols":{"type":"integer","description":"列数。省略则按帧数自动计算"},"auto_trim":{"type":"boolean","description":"拼接前是否自动裁掉每帧四周空白,默认 true"}},"required":["frames","out_path"]})",
-        plain(ImageTool::image_stitch)));
+        "把多张图片按网格拼成一张图集。"
+        "格子尺寸取所有帧里最大的那个,每帧保持原尺寸居中摆放,"
+        "name 必填。",
+        R"({"type":"object","properties":{"frame_ids":{"type":"array","description":"帧的索引 ID 列表,按从左到右、从上到下依次摆放","items":{"type":"string"}},"name":{"type":"string","description":"输出文件名,不带 .png,例如 hero"},"rows":{"type":"integer","description":"行数。省略则按帧数自动计算"},"cols":{"type":"integer","description":"列数。省略则按帧数自动计算"},"auto_trim":{"type":"boolean","description":"拼接前是否自动裁掉每帧四周空白,默认 true"}},"required":["frame_ids","name"]})",
+        ImageTool::image_stitch));
 
     out.push_back(make_entry(
-        "image_register_bounds",
-        "帧对齐:修一张已经排成网格的精灵图。先按 alpha 把每帧的连通区域分割出来取包围盒,"
-        "再用视觉模型把属于同一帧的碎块合并,按包围盒裁掉多余空白,最后按最大帧尺寸居中重拼,"
-        "结果写回原图。"
-        "适合手绘或生图出来的图集里各帧大小不一、位置对不齐的情况。要求 4 通道(带 alpha)",
-        R"({"type":"object","properties":{"path":{"type":"string","description":"输入图集路径"},"out_path":{"type":"string","description":"输出路径。省略则覆盖 path"}},"required":["path"]})",
-        ImageTool::image_register_bounds));
+        "image_split_frames",
+        "把一张已经排成网格的精灵图拆成单帧文件。先按 alpha 把每帧的连通区域"
+        "分割出来取包围盒,再用视觉模型把属于同一帧的碎块合并,按包围盒裁掉多余空白后逐帧存成"
+        "<原图名>_01.png … _99.png。原图不动。",
+        R"({"type":"object","properties":{"id":{"type":"string","description":"输入图集的索引 ID"}},"required":["id"]})",
+        ImageTool::image_split_frames));
 
-    // shell_tool() 是函数内静态实例,得现取,不能直接取成员函数指针
+    // ---------- 文件索引 ----------
+    // 模型看不到文件系统:工作目录里有哪些图、每张是干什么的,全靠这三个工具
     out.push_back(make_entry(
-        "run_shell",
-        "在本机执行一条命令,返回合并后的输出和退出码。Windows 走 cmd /c,Linux/macOS 走 /bin/sh "
-        "-c",
-        R"({"type":"object","properties":{"cmd":{"type":"string","description":"要执行的完整命令行"},"timeout_ms":{"type":"integer","description":"超时毫秒数,默认 30000,范围 1000-600000"}},"required":["cmd"]})",
-        [](const std::string& argument, ToolContext& ctx)
-        { return shell_tool().execute(argument, ctx); }));
-
-    // 文件读写:优先于 run_shell,避免拼 echo / 重定向带来的转义问题
-    out.push_back(make_entry(
-        "read_file",
-        "读取本地文本文件,返回带行号的内容。每行开头的 \"行号| \" "
-        "和文件头部的元信息只是定位用,不属于文件内容。支持分段读:offset 指定起始行(从 1 "
-        "开始),limit 指定最多读多少行。单次返回内容最多 32KB,超了会截断并提示用 offset 继续",
-        R"({"type":"object","properties":{"path":{"type":"string","description":"文件路径"},"offset":{"type":"integer","description":"起始行号,从 1 开始,默认 1"},"limit":{"type":"integer","description":"最多读多少行,默认 2000,上限 5000"}},"required":["path"]})",
-        plain(IO::tool_read_file)));
+        "index_list",
+        "列出工作目录里所有已索引的 png,按相对路径升序,每行: id | 相对路径 | 宽x高 | 描述。"
+        "看不到文件系统,要知道有哪些图只能靠它",
+        R"({"type":"object","properties":{"missing_only":{"type":"boolean","description":"true 只列还没有描述的,用来批量补描述"},"limit":{"type":"integer","description":"最多返回多少条,默认 200,上限 500"}}})",
+        IndexTool::list));
 
     out.push_back(make_entry(
-        "write_file",
-        "把文本写入本地文件,默认覆盖原内容;父目录不存在会自动创建。整文件重写用这个,"
-        "局部改动请用 "
-        "edit_file",
-        R"({"type":"object","properties":{"path":{"type":"string","description":"文件路径"},"content":{"type":"string","description":"要写入的完整内容"},"append":{"type":"boolean","description":"true 表示追加到文件末尾,默认 false表示覆盖"}},"required":["path","content"]})",
-        plain(IO::tool_write_file)));
+        "index_get",
+        "按 id 查完整描述和尺寸,一次可以查多个。描述为空说明还没问过用户",
+        R"({"type":"object","properties":{"ids":{"type":"array","items":{"type":"string"},"description":"索引 ID,最多 50 个"}},"required":["ids"]})",
+        IndexTool::get));
 
     out.push_back(make_entry(
-        "edit_file",
-        "局部修改文件:把 old_text 原样替换成 new_text。old_text "
-        "必须与文件内容完全一致(含缩进和换行),默认要求唯一匹配",
-        R"({"type":"object","properties":{"path":{"type":"string","description":"文件路径"},"old_text":{"type":"string","description":"要被替换的原文片段,必须与文件内容完全一致"},"new_text":{"type":"string","description":"替换后的新内容,留空表示删除"},"replace_all":{"type":"boolean","description":"true 表示替换所有匹配处,默认 false表示 要求唯一匹配"}},"required":["path","old_text","new_text"]})",
-        plain(IO::tool_edit_file)));
+        "index_set_description",
+        "写入一张或多张图的描述。描述来自用户,不要自己编",
+        R"({"type":"object","properties":{"items":{"type":"array","items":{"type":"object","properties":{"id":{"type":"string","description":"索引 ID"},"description":{"type":"string","description":"这张图是什么、干什么用的,一两句话"}},"required":["id","description"]},"description":"最多 50 条"}},"required":["items"]})",
+        IndexTool::set_description));
 
     // ---------- 交互 ----------
     // 一个阻塞等用户输入,一个只做显示;回调由上层注入,没装就返回失败

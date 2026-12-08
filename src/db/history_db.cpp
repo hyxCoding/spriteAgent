@@ -25,6 +25,7 @@ const char* const kSchemaSql = R"sql(
 CREATE TABLE IF NOT EXISTS sessions (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
     title      TEXT    NOT NULL DEFAULT '',
+    workspace  TEXT    NOT NULL DEFAULT '',
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL
 ) STRICT;
@@ -181,7 +182,8 @@ Result<std::int64_t> db::HistoryDb::commit_turn(std::int64_t session_id,
                                                 const std::string& question,
                                                 const std::string& answer,
                                                 const std::vector<msg::Message>& context,
-                                                int usage)
+                                                int usage,
+                                                const std::string& workspace)
 {
     return attempt<std::int64_t>(
         [&]() -> std::int64_t
@@ -198,9 +200,10 @@ Result<std::int64_t> db::HistoryDb::commit_turn(std::int64_t session_id,
             if (session_id == 0)
             {
                 SQLite::Statement ins_session(
-                    d, "INSERT INTO sessions(created_at, updated_at) VALUES(?, ?)");
+                    d, "INSERT INTO sessions(created_at, updated_at, workspace) VALUES(?, ?, ?)");
                 ins_session.bind(1, ts);
                 ins_session.bind(2, ts);
+                ins_session.bind(3, workspace);
                 ins_session.exec();
                 session_id = d.getLastInsertRowid();
             }
@@ -228,9 +231,11 @@ Result<std::int64_t> db::HistoryDb::commit_turn(std::int64_t session_id,
             up_ctx.bind(4, ts);
             up_ctx.exec();
 
-            SQLite::Statement up_session(d, "UPDATE sessions SET updated_at = ? WHERE id = ?");
+            SQLite::Statement up_session(
+                d, "UPDATE sessions SET updated_at = ?, workspace = ? WHERE id = ?");
             up_session.bind(1, ts);
-            up_session.bind(2, session_id);
+            up_session.bind(2, workspace);
+            up_session.bind(3, session_id);
             up_session.exec();
 
             txn.commit();
@@ -266,18 +271,25 @@ Result<db::ContextRecord> db::HistoryDb::load_context(std::int64_t session_id)
     return attempt<ContextRecord>(
         [&]
         {
-            SQLite::Statement q(
-                m_impl->handle(),
-                "SELECT messages_json, usage FROM session_context WHERE session_id = ?");
+            // 从 sessions 出发:会话存在但还没写过上下文时,workspace 也要能拿到
+            SQLite::Statement q(m_impl->handle(),
+                                "SELECT s.workspace, c.messages_json, c.usage FROM sessions s"
+                                " LEFT JOIN session_context c ON c.session_id = s.id"
+                                " WHERE s.id = ?");
             q.bind(1, session_id);
 
             ContextRecord rec;
             if (!q.executeStep())
-                return rec;  // 还没写过上下文
+                return rec;  // 没有这个会话
 
-            rec.usage = q.getColumn(1).getInt();
+            rec.workspace = q.getColumn(0).getString();
 
-            const auto arr = nlohmann::json::parse(q.getColumn(0).getString(), nullptr, false);
+            if (q.getColumn(1).isNull())
+                return rec;  // 会话在,但还没写过上下文
+
+            rec.usage = q.getColumn(2).getInt();
+
+            const auto arr = nlohmann::json::parse(q.getColumn(1).getString(), nullptr, false);
             if (arr.is_discarded())
                 throw std::runtime_error("上下文不是合法 JSON");
 

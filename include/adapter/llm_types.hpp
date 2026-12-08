@@ -66,7 +66,7 @@ struct VisionRequest
 struct ImageInput
 {
     std::string data;  // 文件原始字节,不解码
-    std::string mime;  // image/png / image/jpeg / image/webp
+    std::string mime;  // image/png(程序只支持 png)
 };
 
 // 响应取 base64 还是远程 url 由 LLMConfig::image_return 决定,
