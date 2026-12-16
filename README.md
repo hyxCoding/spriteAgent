@@ -1,6 +1,6 @@
 # spriteAgent
 
-C++17 命令行 AI 代理。对接 OpenAI协议,内置图像工具,
+C++20 图像处理智能体。对接 OpenAI协议,内置图像工具,
 可挂 MCP server,上下文超长时自动压缩。
 
 ## 构建
@@ -8,13 +8,27 @@ C++17 命令行 AI 代理。对接 OpenAI协议,内置图像工具,
 Windows + MSVC,单配置生成器(NMake / Ninja),依赖全部预置在本地目录。
 
 ```bash
-cmake --preset debug          # 生成 build/debug
-cmake --build --preset debug
-ctest --preset debug
+cmake --preset cli-debug          # 生成 build/cli/debug
+cmake --build --preset cli-debug
+ctest --preset cli-debug
 ```
 
-预设:`debug` / `release` / `asan` / `ubsan` / `asan-ubsan`。
-`CMakePresets.json` 里的 `cl.exe` 是本机绝对路径,换机器时改用命令行 `-DCMAKE_CXX_COMPILER=`。
+预设：`cli-debug` / `cli-release` / `cli-asan` / `cli-ubsan` / `cli-asan-ubsan`，
+以及 Qt 界面版的 `gui-debug` / `gui-release`。
+`CMakePresets.json` 里的 `cl.exe` / Qt / Ninja 是本机绝对路径,换机器时改那里。
+
+### GUI 与 CLI
+
+同一份源码有两个前端,各自用独立构建目录,缓存不互相污染:
+
+| 入口 | 前端 | 构建目录 |
+| --- | --- | --- |
+| Qt Creator | GUI | `build/gui/debug`(选 `gui-debug` 预设) |
+| VSCode | CLI | `build/cli/debug`(`.vscode/settings.json` 已固定 `cli-debug`) |
+
+不指定 `SPRITEAGENT_FRONTEND` 时默认 `auto`:找得到 Qt6 就构建 GUI(窗口版 `spriteAgent.exe`),
+找不到就构建 CLI。VSCode 的预设显式传 `cli`,Qt Creator 的套件会自动把 Qt6 带进来。
+GUI 需要 MSVC 工具链(third_party 的 OpenSSL 是 MSVC 版),Qt Creator 里请选 MSVC2022 套件或 `gui-debug` 预设。
 
 ### 第三方依赖
 
@@ -33,7 +47,7 @@ ctest --preset debug
 ## 运行
 
 ```bash
-./build/debug/spriteAgent
+./build/cli/debug/spriteAgent
 ```
 
 工作目录下需要:
@@ -187,10 +201,10 @@ docs/        架构与设计决策
 
 ```bash
 ./scripts/format.sh          # clang-format,加 -c 只检查
-./scripts/check.sh           # clang-tidy,需要先 cmake --preset debug
+./scripts/check.sh           # clang-tidy,需要先 cmake --preset cli-debug
 ```
 
-clang-format 固定 23.1.1,跨版本会改变嵌套初始化列表的排版。
+clang-format 固定 23.1.4,跨版本会改变嵌套初始化列表的排版。
 
 ## 文档
 

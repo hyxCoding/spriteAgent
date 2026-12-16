@@ -918,8 +918,8 @@ TEST(InteractionTest, AskUserPassesRequestToHandler)
         return std::string("Godot");
     };
 
-    const ToolResult r = InteractionTool::ask_user(
-        R"({"question":"用哪个引擎?","options":["Unity","Godot"],"multiple":true})", ctx);
+    const ToolResult r =
+        InteractionTool::ask_user(R"({"question":"用哪个引擎?","options":["Unity","Godot"]})", ctx);
 
     ASSERT_TRUE(r);
     EXPECT_EQ(r.value, "用户回答: Godot");
@@ -927,7 +927,6 @@ TEST(InteractionTest, AskUserPassesRequestToHandler)
     ASSERT_EQ(got.options.size(), std::size_t{2});
     EXPECT_EQ(got.options[0], "Unity");
     EXPECT_EQ(got.options[1], "Godot");
-    EXPECT_TRUE(got.multiple);
 }
 
 // 没装回调 = 这个环境不支持交互。要明说,而不是静默返回一个空答案
@@ -973,8 +972,6 @@ TEST(InteractionTest, AskUserRejectsMalformedArguments)
         has_text(InteractionTool::ask_user(R"({"question":"q","options":[1]})", ctx), "字符串"));
     EXPECT_TRUE(has_text(InteractionTool::ask_user(R"({"question":"q","options":["a",""]})", ctx),
                          "空字符串"));
-    EXPECT_TRUE(
-        has_text(InteractionTool::ask_user(R"({"question":"q","multiple":"yes"})", ctx), "布尔"));
 }
 
 TEST(InteractionTest, SummaryHandlerGetsBody)

@@ -74,9 +74,6 @@ ToolResult InteractionTool::ask_user(const std::string& argument, ToolContext& c
     if (!get_options(j, req.options, err))
         return tool_fail(err);
 
-    if (!json_util::get_bool_opt(j, "multiple", false, req.multiple))
-        return tool_fail("multiple 必须是布尔值");
-
     // 没装回调就是没法交互
     if (!ctx.ask)
         return tool_fail("当前环境不支持向用户提问。");

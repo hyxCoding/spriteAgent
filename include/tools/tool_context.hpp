@@ -22,7 +22,6 @@ struct AskRequest
 {
     std::string question;
     std::vector<std::string> options;  // 最多 4 个;空 = 纯自由回答
-    bool multiple = false;             // true = 允许多选
 };
 
 // 返回用户的原始输入。空串 = 没答(回车 / EOF)

@@ -13,14 +13,17 @@
 # 行尾: clang-format 的 LineEnding 默认 DeriveLF,输入 CRLF 输出仍是 CRLF,
 #       不会被悄悄改成 LF(仓库里靠 core.autocrlf 在提交时转 LF)
 #
-# 版本: clang-format 跨版本会改变嵌套 braced-init-list 的排版,同一份代码在 23.1.1
-#       和 21.x 上可能一个合规一个不合规。CI 里用 pip 钉死了 clang-format==23.1.1,
+# 版本: clang-format 跨版本会改变嵌套 braced-init-list 的排版,同一份代码在 23.1.4
+#       和 21.x 上可能一个合规一个不合规。CI 里用 pip 钉死了 clang-format==23.1.4,
 #       本地也请用同一个版本,否则会出现"本地过了 CI 不过"。
 # ============================================================
 
 set -uo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.." || exit 1
+
+# 与 .github/workflows/ci.yml 的 clang-format 版本保持一致
+CLANG_FORMAT_VERSION="23.1.4"
 
 # ---- 参数 ----
 CHECK=0
@@ -31,7 +34,7 @@ for arg in "$@"; do
         -h | --help)
             echo "用法: ./scripts/format.sh [-c] [目录...]"
             echo "  -c, --check    只检查不改文件,有不合规的返回 1"
-            echo "  CLANG_FORMAT   指定 clang-format 路径(默认从 PATH 或本机 LLVM 找)"
+            echo "  CLANG_FORMAT   指定 clang-format 路径(默认从 PATH 找)"
             echo "  目录...        只格式化这些目录,默认 src include cli tests examples"
             exit 0
             ;;
@@ -47,16 +50,22 @@ if [[ ${#DIRS[@]} -eq 0 ]]; then
 fi
 
 # ---- clang-format 位置 ----
-# 优先级: 环境变量 CLANG_FORMAT > PATH > 本机 LLVM 安装路径
+# 优先级: 环境变量 CLANG_FORMAT > PATH
 if [[ -z "${CLANG_FORMAT:-}" ]]; then
     if command -v clang-format >/dev/null 2>&1; then
         CLANG_FORMAT="$(command -v clang-format)"
-    elif [[ -x "/d/clang+llvm-23.1.1-x86_64-pc-windows-msvc/bin/clang-format.exe" ]]; then
-        CLANG_FORMAT="/d/clang+llvm-23.1.1-x86_64-pc-windows-msvc/bin/clang-format.exe"
     else
         echo "错误: 找不到 clang-format。设置环境变量 CLANG_FORMAT=/path/to/clang-format" >&2
         exit 1
     fi
+fi
+
+# 版本必须和 CI 一致:跨版本会改变排版,否则会出现"本地过、CI 不过"
+FOUND_VERSION="$("$CLANG_FORMAT" --version 2>/dev/null | sed -n 's/^clang-format version \([0-9.]*\).*/\1/p')"
+if [[ "$FOUND_VERSION" != "$CLANG_FORMAT_VERSION" ]]; then
+    echo "错误: clang-format 版本是 ${FOUND_VERSION:-未知},需要 $CLANG_FORMAT_VERSION (与 CI 一致)" >&2
+    echo "      安装: python -m pip install clang-format==$CLANG_FORMAT_VERSION" >&2
+    exit 1
 fi
 
 # ---- 前置检查 ----

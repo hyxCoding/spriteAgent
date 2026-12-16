@@ -10,10 +10,10 @@
 #   ./scripts/check.sh -f                 自动修复低风险问题(会改源码)
 #   ./scripts/check.sh -f src             只修指定目录
 #   JOBS=8 ./scripts/check.sh             并行度(默认 4;fix 模式强制串行)
-#   BUILD_DIR=build/release ./scripts/check.sh
+#   BUILD_DIR=build/cli/release ./scripts/check.sh
 #   ./scripts/check.sh > tidy.log 2>&1    存日志(在 Git Bash 里跑,PowerShell 不认 .sh)
 #
-# 前置: 需要 <BUILD_DIR>/compile_commands.json,先跑 cmake --preset debug
+# 前置: 需要 <BUILD_DIR>/compile_commands.json,先跑 cmake --preset cli-debug
 #       (脚本只做静态分析,不编译)
 # ============================================================
 
@@ -21,7 +21,7 @@ set -uo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.." || exit 1
 
-BUILD_DIR="${BUILD_DIR:-build/debug}"
+BUILD_DIR="${BUILD_DIR:-build/cli/debug}"
 JOBS="${JOBS:-4}"
 
 # ---- 参数 ----
@@ -37,7 +37,7 @@ for arg in "$@"; do
             echo "  -q, --summary  只输出统计,不打印每条警告"
             echo "  -f, --fix      自动修复低风险问题(串行执行,会改源码)"
             echo "  JOBS=N         并行度,默认 4(fix 模式强制 1)"
-            echo "  BUILD_DIR=...  编译数据库目录,默认 build/debug"
+            echo "  BUILD_DIR=...  编译数据库目录,默认 build/cli/debug"
             echo "  目录...        只检查这些目录,默认 src include cli tests examples"
             exit 0
             ;;
@@ -102,12 +102,10 @@ for _c in "${FIX_CHECKS[@]}"; do
 done
 
 # ---- clang-tidy 位置 ----
-# 优先级: 环境变量 CLANG_TIDY > PATH > 本机 LLVM 安装路径
+# 优先级: 环境变量 CLANG_TIDY > PATH
 if [[ -z "${CLANG_TIDY:-}" ]]; then
     if command -v clang-tidy >/dev/null 2>&1; then
         CLANG_TIDY="$(command -v clang-tidy)"
-    elif [[ -x "/d/clang+llvm-23.1.1-x86_64-pc-windows-msvc/bin/clang-tidy.exe" ]]; then
-        CLANG_TIDY="/d/clang+llvm-23.1.1-x86_64-pc-windows-msvc/bin/clang-tidy.exe"
     else
         echo "错误: 找不到 clang-tidy。设置环境变量 CLANG_TIDY=/path/to/clang-tidy" >&2
         exit 1
@@ -121,7 +119,7 @@ fi
 }
 [[ -f "$BUILD_DIR/compile_commands.json" ]] || {
     echo "错误: 缺少 $BUILD_DIR/compile_commands.json" >&2
-    echo "      先跑: cmake --preset ${BUILD_DIR#build/}" >&2
+    echo "      先跑: cmake --preset cli-debug (或对应的 CLI 预设)" >&2
     exit 1
 }
 for d in "${DIRS[@]}"; do

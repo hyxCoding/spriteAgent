@@ -14,9 +14,9 @@ namespace mcp
 class McpRegistry;
 }
 
-// 进程边界上的配置:读文件、切分顶层结构、把结果塞进运行时对象。
-// 核心层只认 set 函数,不知道"配置文件"这回事
-namespace cli
+// 配置文件读取与装配:读文件、切分顶层结构、把结果塞进运行时对象。
+// 两个前端(cli / gui)共用这一份;Agent 和 McpRegistry 只认 set,不知道"配置文件"这回事
+namespace config
 {
 
 // 配置文件的默认位置。将来加 --config 只改这里
@@ -62,7 +62,7 @@ void parse_mcp_servers(const nlohmann::json& root,
 AppConfig load_config(const ConfigPaths& paths, ConfigReport& report);
 
 // 把配置塞进运行时对象。极薄,只调 set。
-// 系统提示词不在这里,由 main 直接注入(cli/prompts.hpp)
+// 系统提示词不在这里,由各前端自己注入(cli/include/prompts.hpp、gui/include/prompts.hpp)
 void apply(const AppConfig& cfg, Agent& agent, mcp::McpRegistry& registry);
 
-}  // namespace cli
+}  // namespace config

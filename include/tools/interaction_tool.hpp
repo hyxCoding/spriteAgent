@@ -11,7 +11,7 @@ struct ToolContext;
 class InteractionTool
 {
    public:
-    // {"question":"...","options":["a","b"],"multiple":false} -> 用户的回答
+    // {"question":"...","options":["a","b"]} -> 用户的回答
     static ToolResult ask_user(const std::string& argument, ToolContext& ctx);
 
     // {"body":"..."} -> 让上层显示一块阶段总结

@@ -16,7 +16,7 @@
 #include "common/encoding.hpp"
 #include "common/log.hpp"
 #include "common/str_util.hpp"
-#include "config.hpp"
+#include "config/config.hpp"
 #include "db/history_db.hpp"
 #include "json.hpp"
 #include "llm_client.hpp"
@@ -108,15 +108,15 @@ int main()
     // 消息自带 [标签],sink 只负责补换行
     logging::set_sink([](logging::Level, const std::string& msg) { std::cerr << msg << "\n"; });
 
-    // ---- 配置:读文件和顶层切分都在 cli 层,核心层只收 set ----
-    const cli::ConfigPaths paths;
-    cli::ConfigReport report;
-    cli::AppConfig cfg;
+    // ---- 配置:读文件和顶层切分在 config 模块,核心层只收 set ----
+    const config::ConfigPaths paths;
+    config::ConfigReport report;
+    config::AppConfig cfg;
 
     // 配置是手写的,字段类型写错时 from_json 可能抛;这里兜一次,别让进程 abort
     try
     {
-        cfg = cli::load_config(paths, report);
+        cfg = config::load_config(paths, report);
     }
     catch (const std::exception& e)
     {
@@ -135,7 +135,7 @@ int main()
 
     Agent agent;
     mcp::McpRegistry& registry = mcp::McpRegistry::instance();
-    cli::apply(cfg, agent, registry);
+    config::apply(cfg, agent, registry);
 
     // 处理器要能碰到 agent,所以先挂指针再装处理器。晚于此的 Ctrl-C 一律当退出
     g_agent = &agent;

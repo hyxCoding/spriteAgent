@@ -121,7 +121,7 @@ std::vector<std::shared_ptr<const ToolEntry>> make_builtin_entries()
         "答案会作为工具结果返回。缺关键信息、或要在几种方案里选一个的时候用它;"
         "能从上下文推断的不要问。"
         "提供的options要能引导用户,用户的回答可以是自定义的,不一定基于所提供options",
-        R"({"type":"object","properties":{"question":{"type":"string","description":"要用户决定什么,一句话说清"},"options":{"type":"array","items":{"type":"string"},"maxItems":4,"description":"候选答案,最多 4 个"},"multiple":{"type":"boolean","description":"true 表示允许多选,默认 false"}},"required":["question"]})",
+        R"({"type":"object","properties":{"question":{"type":"string","description":"要用户决定什么,一句话说清"},"options":{"type":"array","items":{"type":"string"},"maxItems":4,"description":"候选答案,最多 4 个"}},"required":["question"]})",
         InteractionTool::ask_user));
 
     out.push_back(make_entry(

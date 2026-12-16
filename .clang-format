@@ -8,7 +8,7 @@ BasedOnStyle: Google
 
 # ---------- 语言 ----------
 Language: Cpp
-Standard: c++17
+Standard: c++20
 
 # ---------- 缩进 ----------
 IndentWidth: 4

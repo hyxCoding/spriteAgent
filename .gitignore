@@ -179,3 +179,5 @@ res
 third_party
 !third_party/README.md
 TODO.md
+.qtcreator/
+GUI.md

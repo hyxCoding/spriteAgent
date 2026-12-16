@@ -7,21 +7,67 @@
   },
   "configurePresets": [
     {
-      "name": "msvc-nmake",
+      "name": "gui-msvc-ninja",
       "hidden": true,
-      "description": "所有配置共用的工具链:NMake + 指定 cl.exe。单配置生成器,运行时 DLL 和 exe 在同一目录",
-      "generator": "NMake Makefiles",
+      "description": "Qt Creator 的 MSVC2022 + Ninja。本机路径写死，换机器时改这里。",
+      "generator": "Ninja",
       "cacheVariables": {
+        "CMAKE_MAKE_PROGRAM": "D:/Qt/Tools/Ninja/ninja.exe",
         "CMAKE_C_COMPILER": "C:/Program Files (x86)/Microsoft Visual Studio/18/BuildTools/VC/Tools/MSVC/14.51.36231/bin/Hostx64/x64/cl.exe",
-        "CMAKE_CXX_COMPILER": "C:/Program Files (x86)/Microsoft Visual Studio/18/BuildTools/VC/Tools/MSVC/14.51.36231/bin/Hostx64/x64/cl.exe"
+        "CMAKE_CXX_COMPILER": "C:/Program Files (x86)/Microsoft Visual Studio/18/BuildTools/VC/Tools/MSVC/14.51.36231/bin/Hostx64/x64/cl.exe",
+        "CMAKE_PREFIX_PATH": "D:/Qt/6.10.1/msvc2022_64",
+        "SPRITEAGENT_FRONTEND": "gui"
+      },
+      "vendor": {
+        "qt.io/QtCreator/1.0": {
+          "qt": "D:/Qt/6.10.1/msvc2022_64/bin/qmake.exe",
+          "ShowSourceSubFolders": false,
+          "ScanHeaderDependencies": true
+        }
       }
     },
     {
-      "name": "debug",
-      "displayName": "Debug",
-      "description": "Debug build with tests",
-      "inherits": "msvc-nmake",
-      "binaryDir": "${sourceDir}/build/debug",
+      "name": "gui-debug",
+      "displayName": "GUI / Debug",
+      "description": "Qt 界面版。Qt Creator 用这个预设：缓存落在 build/gui/debug，和 CLI 完全分开。",
+      "inherits": "gui-msvc-ninja",
+      "binaryDir": "${sourceDir}/build/gui/debug",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "BUILD_TESTS": "OFF",
+        "BUILD_EXAMPLES": "OFF"
+      }
+    },
+    {
+      "name": "gui-release",
+      "displayName": "GUI / Release",
+      "description": "Qt 界面版 Release。缓存落在 build/gui/release。",
+      "inherits": "gui-msvc-ninja",
+      "binaryDir": "${sourceDir}/build/gui/release",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "BUILD_TESTS": "OFF",
+        "BUILD_EXAMPLES": "OFF"
+      }
+    },
+
+    {
+      "name": "cli-msvc-nmake",
+      "hidden": true,
+      "description": "VSCode 的 NMake + 指定 cl.exe。单配置生成器，运行时 DLL 和 exe 在同一目录。",
+      "generator": "NMake Makefiles",
+      "cacheVariables": {
+        "CMAKE_C_COMPILER": "C:/Program Files (x86)/Microsoft Visual Studio/18/BuildTools/VC/Tools/MSVC/14.51.36231/bin/Hostx64/x64/cl.exe",
+        "CMAKE_CXX_COMPILER": "C:/Program Files (x86)/Microsoft Visual Studio/18/BuildTools/VC/Tools/MSVC/14.51.36231/bin/Hostx64/x64/cl.exe",
+        "SPRITEAGENT_FRONTEND": "cli"
+      }
+    },
+    {
+      "name": "cli-debug",
+      "displayName": "CLI / Debug",
+      "description": "命令行版 Debug。VSCode 固定用这个预设：缓存落在 build/cli/debug。",
+      "inherits": "cli-msvc-nmake",
+      "binaryDir": "${sourceDir}/build/cli/debug",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Debug",
         "BUILD_TESTS": "ON",
@@ -29,11 +75,11 @@
       }
     },
     {
-      "name": "release",
-      "displayName": "Release",
-      "description": "Release build without tests and examples",
-      "inherits": "msvc-nmake",
-      "binaryDir": "${sourceDir}/build/release",
+      "name": "cli-release",
+      "displayName": "CLI / Release",
+      "description": "命令行版 Release，不带测试和示例。缓存落在 build/cli/release。",
+      "inherits": "cli-msvc-nmake",
+      "binaryDir": "${sourceDir}/build/cli/release",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release",
         "BUILD_TESTS": "OFF",
@@ -41,31 +87,28 @@
       }
     },
     {
-      "name": "asan",
-      "displayName": "Debug + ASan",
-      "description": "Debug build with AddressSanitizer",
-      "inherits": "debug",
-      "binaryDir": "${sourceDir}/build/asan",
+      "name": "cli-asan",
+      "displayName": "CLI / Debug + ASan",
+      "inherits": "cli-debug",
+      "binaryDir": "${sourceDir}/build/cli/asan",
       "cacheVariables": {
         "ENABLE_ASAN": "ON"
       }
     },
     {
-      "name": "ubsan",
-      "displayName": "Debug + UBSan",
-      "description": "Debug build with UndefinedBehaviorSanitizer",
-      "inherits": "debug",
-      "binaryDir": "${sourceDir}/build/ubsan",
+      "name": "cli-ubsan",
+      "displayName": "CLI / Debug + UBSan",
+      "inherits": "cli-debug",
+      "binaryDir": "${sourceDir}/build/cli/ubsan",
       "cacheVariables": {
         "ENABLE_UBSAN": "ON"
       }
     },
     {
-      "name": "asan-ubsan",
-      "displayName": "Debug + ASan + UBSan",
-      "description": "Debug build with both sanitizers",
-      "inherits": "debug",
-      "binaryDir": "${sourceDir}/build/asan-ubsan",
+      "name": "cli-asan-ubsan",
+      "displayName": "CLI / Debug + ASan + UBSan",
+      "inherits": "cli-debug",
+      "binaryDir": "${sourceDir}/build/cli/asan-ubsan",
       "cacheVariables": {
         "ENABLE_ASAN": "ON",
         "ENABLE_UBSAN": "ON"
@@ -74,51 +117,59 @@
   ],
   "buildPresets": [
     {
-      "name": "debug",
-      "configurePreset": "debug"
+      "name": "gui-debug",
+      "configurePreset": "gui-debug"
     },
     {
-      "name": "release",
-      "configurePreset": "release"
+      "name": "gui-release",
+      "configurePreset": "gui-release"
     },
     {
-      "name": "asan",
-      "configurePreset": "asan"
+      "name": "cli-debug",
+      "configurePreset": "cli-debug"
     },
     {
-      "name": "ubsan",
-      "configurePreset": "ubsan"
+      "name": "cli-release",
+      "configurePreset": "cli-release"
     },
     {
-      "name": "asan-ubsan",
-      "configurePreset": "asan-ubsan"
+      "name": "cli-asan",
+      "configurePreset": "cli-asan"
+    },
+    {
+      "name": "cli-ubsan",
+      "configurePreset": "cli-ubsan"
+    },
+    {
+      "name": "cli-asan-ubsan",
+      "configurePreset": "cli-asan-ubsan"
     }
   ],
   "testPresets": [
     {
-      "name": "debug",
-      "configurePreset": "debug",
+      "name": "cli-debug",
+      "configurePreset": "cli-debug",
       "output": {
         "outputOnFailure": true
       }
     },
     {
-      "name": "asan",
-      "configurePreset": "asan",
+      "name": "cli-asan",
+      "configurePreset": "cli-asan",
       "output": {
         "outputOnFailure": true
       }
     },
     {
-      "name": "ubsan",
-      "configurePreset": "ubsan",
+      "name": "cli-ubsan",
+      "configurePreset": "cli-ubsan",
       "output": {
         "outputOnFailure": true
       }
     },
     {
-      "name": "asan-ubsan",
-      "configurePreset": "asan-ubsan",
+      "name": "cli-asan-ubsan",
+      "configurePreset": "cli-asan-ubsan",
       "output": {
         "outputOnFailure": true
       }

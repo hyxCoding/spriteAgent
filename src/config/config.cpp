@@ -1,4 +1,4 @@
-#include "config.hpp"
+#include "config/config.hpp"
 
 #include <filesystem>
 #include <fstream>
@@ -11,7 +11,7 @@
 
 namespace fs = std::filesystem;
 
-namespace cli
+namespace config
 {
 
 namespace
@@ -215,4 +215,4 @@ void apply(const AppConfig& cfg, Agent& agent, mcp::McpRegistry& registry)
     registry.set_servers(cfg.servers);
 }
 
-}  // namespace cli
+}  // namespace config

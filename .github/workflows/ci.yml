@@ -183,7 +183,7 @@ jobs:
       - name: Configure
         timeout-minutes: 10
         run: >
-          cmake -B build/lint -G Ninja
+          cmake -B build/lint -G Ninja -DSPRITEAGENT_FRONTEND=cli
           -DCMAKE_BUILD_TYPE=Debug
           -DTHIRD_PARTY_DIR="$env:THIRD_PARTY_DIR"
           -DGOOGLETEST_DIR="$env:THIRD_PARTY_DIR/googletest-1.18.0"
@@ -366,10 +366,10 @@ jobs:
       matrix:
         include:
           - name: debug
-            build_dir: build/debug
+            build_dir: build/cli/debug
             extra_args: ""
           - name: asan
-            build_dir: build/asan
+            build_dir: build/cli/asan
             # 故意不用 -DENABLE_ASAN=ON。cmake/Sanitizers.cmake 里用的是目录级的
             # add_compile_options，只对之后创建的目标生效：test_core 在 tests/ 子目录里
             # 后建，拿到了 /fsanitize=address；spriteAgent_core 和 gtest 先建，没拿到。
@@ -515,6 +515,7 @@ jobs:
         timeout-minutes: 10
         run: >
           cmake -B ${{ matrix.build_dir }} -G Ninja
+          -DSPRITEAGENT_FRONTEND=cli
           -DCMAKE_BUILD_TYPE=Debug
           -DTHIRD_PARTY_DIR="$env:THIRD_PARTY_DIR"
           -DGOOGLETEST_DIR="$env:THIRD_PARTY_DIR/googletest-1.18.0"
