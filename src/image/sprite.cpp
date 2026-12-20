@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <cstring>
 #include <queue>
 #include <string>
 #include <utility>
@@ -9,6 +10,29 @@
 
 namespace sprite
 {
+
+namespace
+{
+
+void blit_frame(
+    std::vector<unsigned char>& dst, std::size_t dst_w, const Image& frame, int dst_x, int dst_y)
+{
+    constexpr std::size_t ch = 4;
+    const std::size_t row_bytes = static_cast<std::size_t>(frame.width()) * ch;
+    const unsigned char* src = frame.data();
+
+    for (int y = 0; y < frame.height(); ++y)
+    {
+        const std::size_t dst_off =
+            ((static_cast<std::size_t>(dst_y) + static_cast<std::size_t>(y)) * dst_w
+             + static_cast<std::size_t>(dst_x))
+            * ch;
+        const std::size_t src_off = static_cast<std::size_t>(y) * row_bytes;
+        std::memcpy(dst.data() + dst_off, src + src_off, row_bytes);
+    }
+}
+
+}  // namespace
 
 bool alpha_connected_bounds(const Image& src, std::vector<Rect>& out)
 {
@@ -154,86 +178,32 @@ bool split_frames(const Image& src,
     return !frames.empty();
 }
 
-bool stitch(
-    const std::vector<Image>& frames, const std::string& path, int rows, int cols, bool auto_trim)
+bool stitch(const std::vector<Image>& frames,
+            const std::vector<std::pair<int, int>>& offsets,
+            int canvas_w,
+            int canvas_h,
+            int rows,
+            int cols,
+            const std::string& path)
 {
-    if (frames.empty() || rows <= 0 || cols <= 0)
+    if (frames.empty() || frames.size() != offsets.size() || canvas_w <= 0 || canvas_h <= 0
+        || rows <= 0 || cols <= 0)
+    {
         return false;
+    }
 
-    // 图集固定 4 通道
+    const std::size_t merged_w = static_cast<std::size_t>(cols) * canvas_w;
+    const std::size_t merged_h = static_cast<std::size_t>(rows) * canvas_h;
     constexpr std::size_t ch = 4;
-    const std::size_t grid = static_cast<std::size_t>(rows) * static_cast<std::size_t>(cols);
-    const std::size_t count = std::min(frames.size(), grid);
-
-    // ---- 第一遍:拷贝一份帧(不动入参),可选裁边 ----
-    std::vector<Image> local;
-    std::vector<std::size_t> slots;  // 每帧原本落在第几个格子
-    local.reserve(count);
-    slots.reserve(count);
-
-    for (std::size_t i = 0; i < count; ++i)
-    {
-        Image frame = frames[i];
-        if (frame.empty())
-            continue;
-
-        if (auto_trim)
-        {
-            // 全透明时返回 false,用原帧继续,不能因此丢掉这一帧
-            static_cast<void>(frame.trim());
-        }
-
-        local.push_back(std::move(frame));
-        slots.push_back(i);
-    }
-    if (local.empty())
-        return false;
-
-    // ---- 格子尺寸:取所有帧里最大的,帧原尺寸放进格子 ----
-    int cell_w = 1;
-    int cell_h = 1;
-    for (const auto& f : local)
-    {
-        cell_w = std::max(cell_w, f.width());
-        cell_h = std::max(cell_h, f.height());
-    }
-
-    const std::size_t merged_w = static_cast<std::size_t>(cols) * static_cast<std::size_t>(cell_w);
-    const std::size_t merged_h = static_cast<std::size_t>(rows) * static_cast<std::size_t>(cell_h);
 
     std::vector<unsigned char> merged(merged_w * merged_h * ch, 0);
 
-    // ---- 第二遍:居中贴进各自的格子 ----
-    for (std::size_t k = 0; k < local.size(); ++k)
+    for (std::size_t i = 0; i < frames.size(); ++i)
     {
-        const Image& frame = local[k];
-        const int fw = frame.width();
-        const int fh = frame.height();
-        const unsigned char* src = frame.data();
-        if (!src)
-            continue;
-
-        const std::size_t i = slots[k];
-        const int cell_x = static_cast<int>(i % static_cast<std::size_t>(cols)) * cell_w;
-        const int cell_y = static_cast<int>(i / static_cast<std::size_t>(cols)) * cell_h;
-        const int begin_x = cell_x + (cell_w - fw) / 2;
-        const int begin_y = cell_y + (cell_h - fh) / 2;
-
-        for (int y = 0; y < fh; ++y)
-        {
-            const std::size_t dst_base =
-                (static_cast<std::size_t>(begin_y) + static_cast<std::size_t>(y)) * merged_w
-                + static_cast<std::size_t>(begin_x);
-            const std::size_t src_base = static_cast<std::size_t>(y) * static_cast<std::size_t>(fw);
-            for (int x = 0; x < fw; ++x)
-            {
-                for (std::size_t c = 0; c < ch; ++c)
-                {
-                    merged[(dst_base + static_cast<std::size_t>(x)) * ch + c] =
-                        src[(src_base + static_cast<std::size_t>(x)) * ch + c];
-                }
-            }
-        }
+        const int cell_x = static_cast<int>(i % static_cast<std::size_t>(cols)) * canvas_w;
+        const int cell_y = static_cast<int>(i / static_cast<std::size_t>(cols)) * canvas_h;
+        blit_frame(
+            merged, merged_w, frames[i], cell_x + offsets[i].first, cell_y + offsets[i].second);
     }
 
     return Image::save(static_cast<int>(merged_w),
@@ -241,6 +211,153 @@ bool stitch(
                        static_cast<int>(ch),
                        merged.data(),
                        path);
+}
+
+bool make_bounds_preview(const Image& src, const std::vector<Rect>& bounds, Image& out)
+{
+    if (src.empty())
+        return false;
+
+    Image preview = src;
+    const int tw = preview.width();
+    const int th = preview.height();
+    const std::size_t w = static_cast<std::size_t>(tw);
+    const std::size_t h = static_cast<std::size_t>(th);
+    unsigned char* px = preview.mutableData();
+
+    // 铺白底:按 alpha 混到白色,最后统一置不透明
+    for (std::size_t i = 0; i < w * h; ++i)
+    {
+        const int a = px[i * 4 + 3];
+        for (std::size_t c = 0; c < 3; ++c)
+        {
+            px[i * 4 + c] = static_cast<unsigned char>(
+                (static_cast<int>(px[i * 4 + c]) * a + 255 * (255 - a)) / 255);
+        }
+        px[i * 4 + 3] = 255;
+    }
+
+    const auto put = [px, w, h](int x, int y, int r, int g, int b)
+    {
+        if (x < 0 || y < 0 || static_cast<std::size_t>(x) >= w || static_cast<std::size_t>(y) >= h)
+            return;
+        const std::size_t i = (static_cast<std::size_t>(y) * w + static_cast<std::size_t>(x)) * 4;
+        px[i] = static_cast<unsigned char>(r);
+        px[i + 1] = static_cast<unsigned char>(g);
+        px[i + 2] = static_cast<unsigned char>(b);
+    };
+
+    for (const Rect& r : bounds)
+    {
+        const int x0 = std::max(0, r.x);
+        const int y0 = std::max(0, r.y);
+        const int x1 = std::min(tw - 1, r.x + r.w - 1);
+        const int y1 = std::min(th - 1, r.y + r.h - 1);
+        for (int i = 1; i <= 3; ++i)
+        {
+            for (int x = x0 - i; x <= x1 + i; ++x)
+            {
+                put(x, y0 - i, 220, 30, 30);
+                put(x, y1 + i, 220, 30, 30);
+            }
+            for (int y = y0 - i; y <= y1 + i; ++y)
+            {
+                put(x0 - i, y, 220, 30, 30);
+                put(x1 + i, y, 220, 30, 30);
+            }
+        }
+    }
+
+    out = std::move(preview);
+    return true;
+}
+
+bool make_align_preview(const std::vector<Image>& frames,
+                        const std::vector<std::pair<int, int>>& offsets,
+                        int canvas_w,
+                        int canvas_h,
+                        int rows,
+                        int cols,
+                        bool compare_first,
+                        Image& out)
+{
+    if (frames.size() < 2 || frames.size() != offsets.size() || canvas_w <= 0 || canvas_h <= 0
+        || rows <= 0 || cols <= 0)
+    {
+        return false;
+    }
+    for (const auto& frame : frames)
+    {
+        if (frame.empty())
+            return false;
+    }
+
+    const long long sheet_w = static_cast<long long>(cols) * canvas_w;
+    const long long sheet_h = static_cast<long long>(rows) * canvas_h;
+    if (sheet_w > Image::MAX_IMAGE_DIMENSION || sheet_h > Image::MAX_IMAGE_DIMENSION)
+        return false;
+
+    const std::size_t merged_w = static_cast<std::size_t>(sheet_w);
+    const std::size_t merged_h = static_cast<std::size_t>(sheet_h);
+    const std::size_t pair_count = frames.size() - 1;
+    constexpr std::size_t ch = 4;
+
+    std::vector<unsigned char> sheet(merged_w * merged_h * ch, 40);
+    for (std::size_t i = 3; i < sheet.size(); i += 4)
+        sheet[i] = 255;
+
+    const auto active = [](const Image& frame, int ox, int oy, int x, int y)
+    {
+        const int lx = x - ox;
+        const int ly = y - oy;
+        if (lx < 0 || ly < 0 || lx >= frame.width() || ly >= frame.height())
+            return false;
+        const std::size_t i =
+            (static_cast<std::size_t>(ly) * static_cast<std::size_t>(frame.width())
+             + static_cast<std::size_t>(lx))
+            * 4;
+        return frame.data()[i + 3] != 0;
+    };
+
+    for (std::size_t k = 0; k < pair_count; ++k)
+    {
+        const std::size_t ref = compare_first ? 0 : k;
+        const Image& ref_frame = frames[ref];
+        const Image& curr = frames[k + 1];
+        const int ref_x = offsets[ref].first;
+        const int ref_y = offsets[ref].second;
+        const int curr_x = offsets[k + 1].first;
+        const int curr_y = offsets[k + 1].second;
+        const int cell_x = static_cast<int>(k % static_cast<std::size_t>(cols)) * canvas_w;
+        const int cell_y = static_cast<int>(k / static_cast<std::size_t>(cols)) * canvas_h;
+
+        for (int y = 0; y < canvas_h; ++y)
+        {
+            const std::size_t row = static_cast<std::size_t>(cell_y + y) * merged_w;
+            for (int x = 0; x < canvas_w; ++x)
+            {
+                const bool a = active(ref_frame, ref_x, ref_y, x, y);
+                const bool b = active(curr, curr_x, curr_y, x, y);
+
+                unsigned char* d = sheet.data() + (row + static_cast<std::size_t>(cell_x + x)) * ch;
+                if (a)
+                {
+                    d[0] = 255;
+                    d[1] = b ? 255 : 0;
+                    d[2] = 255;
+                }
+                else if (b)
+                {
+                    d[0] = 0;
+                    d[1] = 255;
+                    d[2] = 0;
+                }
+            }
+        }
+    }
+
+    out = Image::from_rgba(static_cast<int>(merged_w), static_cast<int>(merged_h), sheet.data());
+    return !out.empty();
 }
 
 }  // namespace sprite

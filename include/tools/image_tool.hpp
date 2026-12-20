@@ -12,7 +12,7 @@ struct ToolContext;
 // 约定:
 //   * 参数只认索引 id,不接受任何路径;
 //   * 编辑类工具(image_resize / image_trim)就地改写那张图,写完刷新索引里的宽高;
-//   * 生成类工具只给 name,落点由索引决定(generated_images_/ 或 sprite_anim_frames_/),
+//   * 生成类工具只给 name,落点由索引决定,
 //     写盘前后分两步登记 + 刷新,新 id 当轮就能用;
 //   * 写盘直接写目标文件,写到一半失败时目标文件是半截的;
 //   * 失败返回失败的 ToolResult,detail 不带 "错误:" 前缀,不抛。
@@ -36,16 +36,22 @@ ToolResult image_resize(const std::string& argument, const ToolContext& ctx);
 // {"id"} -> 原地按 alpha 裁掉四周透明空白
 ToolResult image_trim(const std::string& argument, const ToolContext& ctx);
 
-// {"frame_ids":[...],"name"} + 可选 rows/cols/auto_trim -> 按网格拼成一张图集。
-// 格子尺寸取所有帧里最大的,帧保持原尺寸居中摆放。frame_ids 按摆放顺序给。
+// {"id","name"} -> 按帧集记录的行列、画布和每帧偏移拼成一张图集。只接受帧集索引 id
 ToolResult image_stitch(const std::string& argument, const ToolContext& ctx);
 
 // {"id"}
 // -> 帧对齐第一步:按 alpha 分割出包围盒,再由视觉模型把属于同一帧的碎块合并,
-//    逐帧裁出来存成 sprite_anim_frames_/<原图名>/<原图名>_01.png … _99.png。
-//    原图不动,新帧逐个登记进索引。拆完可以单独微调某一帧,再用 image_stitch 拼回去。
-//    标注用的预览图留在 .spriteAgent/temp_/<原图 id>.png,不进索引
+//    整组帧登记为一个帧集索引(初始偏移居中,画布取最大帧尺寸),原图不动。
 // 视觉模型没配或调用失败时跳过合并,直接按分割结果拆
 ToolResult image_split_frames(const std::string& argument, const ToolContext& ctx);
+
+// {"id","requirement","mode"?} + 帧集索引 id
+// -> 按 mode 生成 N-1 格叠加预览图(prev: 相邻帧; first: 全部与第 1 帧),
+//    requirement 为本次对齐任务要求,交给视觉模型返回纯文本对齐建议,不修改帧偏移。
+ToolResult image_compare_frames(const std::string& argument, const ToolContext& ctx);
+
+// {"id","adjustments":[{"frame","dx","dy"}...]}
+// -> 在帧集偏移上按 dx/dy 累加调整指定帧(第 1 帧为基准不可调)。
+ToolResult image_adjust_frames(const std::string& argument, const ToolContext& ctx);
 
 }  // namespace ImageTool

@@ -145,6 +145,20 @@ bool Image::save(int w, int h, int channels, const unsigned char* data, const st
     return write_image(w, h, channels, data, path);
 }
 
+Image Image::from_rgba(int w, int h, const unsigned char* data)
+{
+    if (w <= 0 || h <= 0 || w > MAX_IMAGE_DIMENSION || h > MAX_IMAGE_DIMENSION || !data)
+        return {};
+
+    const std::size_t size =
+        static_cast<std::size_t>(w) * static_cast<std::size_t>(h) * static_cast<std::size_t>(4);
+    StbiImagePtr copied(static_cast<unsigned char*>(malloc(size)));
+    if (!copied)
+        return {};
+    std::memcpy(copied.get(), data, size);
+    return Image(w, h, 4, std::move(copied));
+}
+
 // PNG 头:8 字节签名 + 4 字节块长 + 4 字节 "IHDR" + 4 字节宽 + 4 字节高
 bool Image::read_size(const std::string& path, int& w, int& h)
 {

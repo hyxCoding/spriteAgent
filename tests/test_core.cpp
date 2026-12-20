@@ -23,6 +23,7 @@
 #include <json.hpp>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "common/encoding.hpp"
@@ -675,19 +676,19 @@ TEST(ImageTest, PixelOperationsLifecycle)
 }
 
 // ===========================================================================
-// 5. sprite::stitch:格子取最大帧尺寸,帧原尺寸居中
+// 5. sprite::stitch:按给定画布尺寸和偏移贴图
 //
 // 用两种尺寸差很多的帧,验证:
-//   * 格子尺寸 = 所有帧里最大的宽 / 高
-//   * 每帧不缩放,按原尺寸贴在自己格子的正中间
+//   * 格子尺寸由调用方传入
+//   * 每帧按 offsets 直接贴在画布格子里,不缩放、不居中
 // 下面的像素坐标是算出来的,注释里写了推导,改 stitch 时对照着看。
 // ===========================================================================
 
-TEST(SpriteStitchTest, CellSizeAndCentering)
+TEST(SpriteStitchTest, OffsetPlacement)
 {
     TempDir dir;
 
-    // 帧 A:4x8 红;帧 B:12x4 蓝。都是不透明,auto_trim 不会改变尺寸
+    // 帧 A:4x8 红;帧 B:12x4 蓝。都是不透明
     const std::string a_path = dir.file("a.png");
     const std::string b_path = dir.file("b.png");
     ASSERT_TRUE(make_solid(a_path, 4, 8, 4, 255, 0, 0, 255));
@@ -700,11 +701,12 @@ TEST(SpriteStitchTest, CellSizeAndCentering)
 
     const std::vector<Image> frames = {a, b};
 
-    // 格子 = 12x8(最大宽 12、最大高 8),1 行 2 列 -> 输出 24x8
-    //   A 4x8  -> begin = (0+(12-4)/2, 0+(8-8)/2) = (4,0)
-    //   B 12x4 -> begin = (12+(12-12)/2, 0+(8-4)/2) = (12,2)
+    // 格子 = 12x8,1 行 2 列 -> 输出 24x8
+    //   A 4x8  -> 偏移 (4,0)
+    //   B 12x4 -> 偏移 (0,2)
+    const std::vector<std::pair<int, int>> offsets = {{4, 0}, {0, 2}};
     const std::string out = dir.file("sheet.png");
-    ASSERT_TRUE(sprite::stitch(frames, out, 1, 2, true));
+    ASSERT_TRUE(sprite::stitch(frames, offsets, 12, 8, 1, 2, out));
     {
         Pixels p;
         ASSERT_TRUE(load_pixels(out, p));
@@ -722,15 +724,151 @@ TEST(SpriteStitchTest, CellSizeAndCentering)
         EXPECT_EQ(px(p, 12, 1, 3), 0) << "B 上方应该留白";
     }
 
-    // ---- 空帧集 / 行列非正 / 合并尺寸超单图上限 ----
-    EXPECT_FALSE(sprite::stitch(std::vector<Image>{}, dir.file("never.png"), 1, 1, true))
+    // ---- 空帧集 / 偏移数量不匹配 / 行列非正 / 合并尺寸超单图上限 ----
+    EXPECT_FALSE(sprite::stitch(std::vector<Image>{},
+                                std::vector<std::pair<int, int>>{},
+                                12,
+                                8,
+                                1,
+                                1,
+                                dir.file("never.png")))
         << "没有帧时不该写出文件";
-    EXPECT_FALSE(sprite::stitch(frames, dir.file("no_rows.png"), 0, 2, true))
+    EXPECT_FALSE(sprite::stitch(frames, {{4, 0}}, 12, 8, 1, 2, dir.file("no_offset.png")))
+        << "偏移数量不匹配应该失败";
+    EXPECT_FALSE(sprite::stitch(frames, offsets, 12, 8, 0, 2, dir.file("no_rows.png")))
         << "rows 为 0 应该失败";
-    EXPECT_FALSE(sprite::stitch(frames, dir.file("no_cols.png"), 1, 0, true))
+    EXPECT_FALSE(sprite::stitch(frames, offsets, 12, 8, 1, 0, dir.file("no_cols.png")))
         << "cols 为 0 应该失败";
-    EXPECT_FALSE(sprite::stitch(frames, dir.file("too_wide.png"), 1, 100000, true))
+    EXPECT_FALSE(sprite::stitch(frames, offsets, 12, 8, 1, 100000, dir.file("too_wide.png")))
         << "合并宽度超上限应该失败";  // 100000*12 > 8192
+}
+
+// ===========================================================================
+// 5.1 帧集偏移拼贴与相邻帧叠加精灵图
+// ===========================================================================
+
+TEST(SpriteOffsetTest, StitchAndOverlay)
+{
+    TempDir dir;
+
+    const std::string a_path = dir.file("a.png");
+    const std::string b_path = dir.file("b.png");
+    ASSERT_TRUE(make_solid(a_path, 2, 2, 4, 255, 0, 0, 255));
+    ASSERT_TRUE(make_solid(b_path, 2, 2, 4, 0, 0, 255, 255));
+
+    Image a(a_path);
+    Image b(b_path);
+    ASSERT_FALSE(a.empty());
+    ASSERT_FALSE(b.empty());
+
+    const std::vector<Image> frames = {a, b};
+    const std::vector<std::pair<int, int>> offsets = {{0, 0}, {1, 1}};
+
+    // 统一画布 4x4:帧 A 在格内 (0,0),帧 B 在格内 (1,1)
+    const std::string out = dir.file("offset_sheet.png");
+    ASSERT_TRUE(sprite::stitch(frames, offsets, 4, 4, 1, 2, out));
+    {
+        Pixels p;
+        ASSERT_TRUE(load_pixels(out, p));
+        EXPECT_EQ(p.w, 8);
+        EXPECT_EQ(p.h, 4);
+        EXPECT_EQ(px(p, 0, 0, 0), 255);
+        EXPECT_EQ(px(p, 2, 0, 3), 0);
+        EXPECT_EQ(px(p, 5, 1, 2), 255);
+        EXPECT_EQ(px(p, 4, 1, 3), 0);
+    }
+
+    // N=2 只生成 1 格叠加图;1x2 网格的第 2 格也是深灰背景
+    Image overlay;
+    ASSERT_TRUE(sprite::make_align_preview(frames, offsets, 4, 4, 1, 2, false, overlay));
+    EXPECT_EQ(overlay.width(), 8);
+    EXPECT_EQ(overlay.height(), 4);
+
+    const auto at = [&](int x, int y, int c)
+    { return overlay.data()[(static_cast<std::size_t>(y) * overlay.width() + x) * 4 + c]; };
+    EXPECT_EQ(at(0, 0, 0), 255);  // 仅前一帧:洋红
+    EXPECT_EQ(at(0, 0, 1), 0);
+    EXPECT_EQ(at(0, 0, 2), 255);
+    EXPECT_EQ(at(0, 0, 3), 255);
+    EXPECT_EQ(at(1, 1, 0), 255);  // 重叠:白色
+    EXPECT_EQ(at(1, 1, 1), 255);
+    EXPECT_EQ(at(1, 1, 2), 255);
+    EXPECT_EQ(at(2, 2, 0), 0);  // 仅当前帧:荧光绿
+    EXPECT_EQ(at(2, 2, 1), 255);
+    EXPECT_EQ(at(2, 2, 2), 0);
+    EXPECT_EQ(at(3, 3, 0), 40);  // 空白:深灰
+    EXPECT_EQ(at(3, 3, 1), 40);
+    EXPECT_EQ(at(4, 0, 0), 40);  // 未占用格子:深灰
+    EXPECT_EQ(at(4, 0, 1), 40);
+    EXPECT_EQ(at(4, 0, 2), 40);
+}
+
+TEST(SpriteOffsetTest, FirstFrameOverlay)
+{
+    TempDir dir;
+
+    const std::string a_path = dir.file("a.png");
+    const std::string b_path = dir.file("b.png");
+    const std::string c_path = dir.file("c.png");
+    ASSERT_TRUE(make_solid(a_path, 1, 1, 4, 255, 0, 0, 255));
+    ASSERT_TRUE(make_solid(b_path, 1, 1, 4, 0, 255, 0, 255));
+    ASSERT_TRUE(make_solid(c_path, 1, 1, 4, 0, 0, 255, 255));
+
+    Image a(a_path);
+    Image b(b_path);
+    Image c(c_path);
+    ASSERT_FALSE(a.empty());
+    ASSERT_FALSE(b.empty());
+    ASSERT_FALSE(c.empty());
+
+    const std::vector<Image> frames = {a, b, c};
+    const std::vector<std::pair<int, int>> offsets = {{0, 0}, {1, 0}, {3, 0}};
+
+    const auto at = [](const Image& img, int x, int y, int ch)
+    { return img.data()[(static_cast<std::size_t>(y) * img.width() + x) * 4 + ch]; };
+
+    // 1x2 网格,每格 4x4:第 2 格在 x=4..7
+    Image adjacent;
+    ASSERT_TRUE(sprite::make_align_preview(frames, offsets, 4, 4, 1, 2, false, adjacent));
+    EXPECT_EQ(at(adjacent, 5, 0, 0), 255);  // 相邻模式:帧 2(洋红)在 (1,0)
+    EXPECT_EQ(at(adjacent, 5, 0, 1), 0);
+    EXPECT_EQ(at(adjacent, 5, 0, 2), 255);
+    EXPECT_EQ(at(adjacent, 6, 0, 0), 40);   // 帧 2 与帧 3 之间是空白
+    EXPECT_EQ(at(adjacent, 7, 0, 1), 255);  // 帧 3(绿)在 (3,0)
+
+    Image first;
+    ASSERT_TRUE(sprite::make_align_preview(frames, offsets, 4, 4, 1, 2, true, first));
+    EXPECT_EQ(at(first, 4, 0, 0), 255);  // 首帧模式:帧 1(洋红)在 (0,0)
+    EXPECT_EQ(at(first, 4, 0, 1), 0);
+    EXPECT_EQ(at(first, 4, 0, 2), 255);
+    EXPECT_EQ(at(first, 5, 0, 0), 40);  // 帧 1 与帧 3 之间是空白
+    EXPECT_EQ(at(first, 6, 0, 0), 40);
+    EXPECT_EQ(at(first, 7, 0, 1), 255);  // 帧 3(绿)仍在 (3,0)
+}
+
+TEST(SpriteOffsetTest, BoundsPreview)
+{
+    TempDir dir;
+    const std::string src_path = dir.file("src.png");
+    ASSERT_TRUE(make_solid(src_path, 10, 10, 4, 0, 0, 255, 255));
+    Image src(src_path);
+    ASSERT_FALSE(src.empty());
+
+    const std::vector<Rect> bounds = {{2, 2, 2, 2}};
+    Image preview;
+    ASSERT_TRUE(sprite::make_bounds_preview(src, bounds, preview));
+    EXPECT_EQ(preview.width(), 10);
+    EXPECT_EQ(preview.height(), 10);
+
+    const auto at = [&](int x, int y, int c)
+    { return preview.data()[(static_cast<std::size_t>(y) * preview.width() + x) * 4 + c]; };
+    EXPECT_EQ(at(2, 2, 0), 0);  // 框内保持原内容
+    EXPECT_EQ(at(2, 2, 1), 0);
+    EXPECT_EQ(at(2, 2, 2), 255);
+    EXPECT_EQ(at(2, 2, 3), 255);
+    EXPECT_EQ(at(4, 2, 0), 220);  // 框外红线
+    EXPECT_EQ(at(4, 2, 1), 30);
+    EXPECT_EQ(at(4, 2, 2), 30);
 }
 
 // ===========================================================================
@@ -840,65 +978,196 @@ TEST(ImageToolArgsTest, Validation)
     // ---- image_stitch ----
     {
         // name 必填
-        EXPECT_TRUE(has_text(
-            ImageTool::image_stitch(json{{"frame_ids", json::array({img_id})}}.dump(), ctx),
-            "缺少非空的字符串参数 name"));
-        // frame_ids 必填且非空
+        EXPECT_TRUE(has_text(ImageTool::image_stitch(json{{"id", img_id}}.dump(), ctx),
+                             "缺少非空的字符串参数 name"));
+        // id 必填且非空
         EXPECT_TRUE(has_text(ImageTool::image_stitch(json{{"name", "out"}}.dump(), ctx),
-                             "缺少数组参数 frame_ids"));
-        EXPECT_TRUE(has_text(ImageTool::image_stitch(
-                                 json{{"name", "out"}, {"frame_ids", json::array()}}.dump(), ctx),
-                             "frame_ids 不能为空"));
-        // 帧项必须是 id 字符串:数字、对象、空串都不收
+                             "缺少非空的字符串参数 id"));
+        EXPECT_TRUE(has_text(ImageTool::image_stitch(json{{"name", "out"}, {"id", ""}}.dump(), ctx),
+                             "缺少非空的字符串参数 id"));
         EXPECT_TRUE(
-            has_text(ImageTool::image_stitch(
-                         json{{"name", "out"}, {"frame_ids", json::array({123})}}.dump(), ctx),
-                     "必须是非空的索引 id"));
+            has_text(ImageTool::image_stitch(json{{"name", "out"}, {"id", 123}}.dump(), ctx),
+                     "缺少非空的字符串参数 id"));
+        // name 的路径校验发生在登记输出文件时;普通图片在这里会先被帧集索引校验拒掉
         EXPECT_TRUE(has_text(
-            ImageTool::image_stitch(
-                json{{"name", "out"}, {"frame_ids", json::array({json{{"id", img_id}}})}}.dump(),
-                ctx),
-            "必须是非空的索引 id"));
+            ImageTool::image_stitch(json{{"name", "../escape"}, {"id", img_id}}.dump(), ctx),
+            "找不到帧集索引"));
+        // 只接受帧集索引 ID:普通图片被拒
         EXPECT_TRUE(
-            has_text(ImageTool::image_stitch(
-                         json{{"name", "out"}, {"frame_ids", json::array({""})}}.dump(), ctx),
-                     "必须是非空的索引 id"));
-        // name 只能是文件名,带路径会被拒
-        EXPECT_TRUE(has_text(
-            ImageTool::image_stitch(
-                json{{"name", "../escape"}, {"frame_ids", json::array({img_id})}}.dump(), ctx),
-            "不带路径"));
-        // 网格放不下
-        EXPECT_TRUE(
-            has_text(ImageTool::image_stitch(json{{"name", "out"},
-                                                  {"frame_ids", json::array({img_id, img_id})},
-                                                  {"rows", 1},
-                                                  {"cols", 1}}
-                                                 .dump(),
-                                             ctx),
-                     "网格放不下"));
-        // auto_trim 类型
-        EXPECT_TRUE(has_text(
-            ImageTool::image_stitch(
-                json{{"name", "out"}, {"frame_ids", json::array({img_id})}, {"auto_trim", "yes"}}
-                    .dump(),
-                ctx),
-            "auto_trim 必须是 true 或 false"));
-
-        // 正常:两帧拼 1x2
-        const json stitch_args = {
-            {"name", "out"},
-            {"frame_ids", json::array({img_id, img_id})},
-            {"rows", 1},
-            {"cols", 2},
-        };
-        const std::string ok = text_of(ImageTool::image_stitch(stitch_args.dump(), ctx));
-        EXPECT_TRUE(starts_with(ok, "已拼接")) << ok;
-        EXPECT_NE(ok.find("16x8"), std::string::npos) << ok;
-        // 生成的图落在工作目录的 generated_images_/ 下
-        EXPECT_TRUE(
-            std::filesystem::exists(encoding::to_path(dir.file("generated_images_/out.png"))));
+            has_text(ImageTool::image_stitch(json{{"name", "out"}, {"id", img_id}}.dump(), ctx),
+                     "找不到帧集索引"));
     }
+}
+
+TEST(ImageToolFrameSetTest, SplitAdjustAndStitch)
+{
+    TempDir dir;
+
+    // 10x4 画布上两个互不相连的 2x2 色块,拆帧后应得到两帧
+    const int W = 10;
+    const int H = 4;
+    const int ch = 4;
+    std::vector<unsigned char> pixels(static_cast<std::size_t>(W) * H * ch, 0);
+    const auto put_block =
+        [&](int x0, int y0, int w, int h, unsigned char r, unsigned char g, unsigned char b)
+    {
+        for (int y = y0; y < y0 + h; ++y)
+        {
+            for (int x = x0; x < x0 + w; ++x)
+            {
+                const std::size_t i =
+                    (static_cast<std::size_t>(y) * W + static_cast<std::size_t>(x)) * ch;
+                pixels[i] = r;
+                pixels[i + 1] = g;
+                pixels[i + 2] = b;
+                pixels[i + 3] = 255;
+            }
+        }
+    };
+    put_block(0, 0, 2, 2, 255, 0, 0);
+    put_block(5, 0, 2, 2, 0, 0, 255);
+    ASSERT_TRUE(Image::save(W, H, ch, pixels.data(), dir.file("hero_sheet.png")));
+
+    file_index::FileIndex index;
+    ASSERT_TRUE(index.open(dir.root()));
+    ASSERT_TRUE(index.scan());
+    auto page = index.list(false, 10);
+    ASSERT_TRUE(page);
+    ASSERT_EQ(page.value.items.size(), 1u);
+    const std::string src_id = page.value.items[0].id;
+
+    ToolContext ctx;
+    ctx.index = &index;
+
+    auto split = ImageTool::image_split_frames(json{{"id", src_id}}.dump(), ctx);
+    ASSERT_TRUE(split) << split.detail;
+    EXPECT_NE(split.value.find("帧集索引:"), std::string::npos) << split.value;
+
+    auto after = index.list(false, 10);
+    ASSERT_TRUE(after);
+    EXPECT_EQ(after.value.total, 2);  // 只剩源图和帧集,帧文件不再单独进索引
+
+    std::string set_id;
+    for (const auto& en : after.value.items)
+    {
+        if (en.is_frame_set)
+            set_id = en.id;
+    }
+    ASSERT_FALSE(set_id.empty());
+    EXPECT_TRUE(std::filesystem::exists(
+        encoding::to_path(dir.file(".spriteAgent/frame_sets_/" + src_id + "/01.png"))));
+    EXPECT_TRUE(std::filesystem::exists(
+        encoding::to_path(dir.file(".spriteAgent/frame_sets_/" + src_id + "/02.png"))));
+
+    // 同一帧多次调整按顺序累加;帧 2 总偏移变 (3,0),画布从 2x2 扩到 5x2
+    auto adj = ImageTool::image_adjust_frames(
+        json{{"id", set_id},
+             {"adjustments",
+              json::array({json{{"frame", 2}, {"dx", 1}, {"dy", 0}},
+                           json{{"frame", 2}, {"dx", 2}, {"dy", 0}}})}}
+            .dump(),
+        ctx);
+    ASSERT_TRUE(adj) << adj.detail;
+    EXPECT_NE(adj.value.find("已调整帧集"), std::string::npos) << adj.value;
+
+    auto loaded = index.load_frame_set(set_id);
+    ASSERT_TRUE(loaded) << loaded.detail;
+    EXPECT_EQ(loaded.value.info.canvas_w, 5);
+    EXPECT_EQ(loaded.value.info.canvas_h, 2);
+    EXPECT_EQ(loaded.value.info.offsets[0].first, 0);
+    EXPECT_EQ(loaded.value.info.offsets[1].first, 3);
+
+    // 第 1 帧是基准帧不可调;非法帧号整次失败且不产生部分修改
+    auto bad = ImageTool::image_adjust_frames(
+        json{{"id", set_id},
+             {"adjustments",
+              json::array({json{{"frame", 2}, {"dx", 9}, {"dy", 0}},
+                           json{{"frame", 1}, {"dx", 1}, {"dy", 0}}})}}
+            .dump(),
+        ctx);
+    EXPECT_FALSE(bad);
+    EXPECT_NE(text_of(bad).find("基准帧"), std::string::npos);
+    EXPECT_FALSE(ImageTool::image_adjust_frames(
+        json{{"id", set_id}, {"adjustments", json::array()}}.dump(), ctx));
+
+    auto unchanged = index.load_frame_set(set_id);
+    ASSERT_TRUE(unchanged);
+    EXPECT_EQ(unchanged.value.info.offsets[1].first, 3);
+
+    // 按帧集偏移拼接:2 列 x 1 行,每格 5x2,输出 10x2
+    auto stitched = ImageTool::image_stitch(json{{"name", "atlas"}, {"id", set_id}}.dump(), ctx);
+    ASSERT_TRUE(stitched) << stitched.detail;
+    EXPECT_NE(stitched.value.find("按帧集偏移"), std::string::npos) << stitched.value;
+
+    {
+        Pixels p;
+        ASSERT_TRUE(load_pixels(dir.file("generated_images_/atlas.png"), p));
+        EXPECT_EQ(p.w, 10);
+        EXPECT_EQ(p.h, 2);
+        EXPECT_EQ(px(p, 0, 0, 0), 255);
+        EXPECT_EQ(px(p, 1, 1, 0), 255);
+        EXPECT_EQ(px(p, 8, 0, 2), 255);
+        EXPECT_EQ(px(p, 9, 1, 2), 255);
+        EXPECT_EQ(px(p, 7, 0, 3), 0);
+    }
+
+    // 单帧帧集对齐直接成功,不调用视觉模型
+    ASSERT_TRUE(make_solid(dir.file("single_source.png"), 2, 2, 4, 10, 20, 30, 255));
+    ASSERT_TRUE(index.scan());
+    auto all = index.list(false, 20);
+    ASSERT_TRUE(all);
+    std::string single_src;
+    for (const auto& en : all.value.items)
+    {
+        if (!en.is_frame_set && en.rel_path == "single_source.png")
+            single_src = en.id;
+    }
+    ASSERT_FALSE(single_src.empty());
+
+    auto single_target = index.prepare_frame_set(single_src, 1);
+    ASSERT_TRUE(single_target) << single_target.detail;
+    ASSERT_TRUE(
+        std::filesystem::create_directories(encoding::to_path(single_target.value.abs_dir)));
+    ASSERT_TRUE(make_solid(single_target.value.abs_paths[0], 2, 2, 4, 10, 20, 30, 255));
+    auto single_set = index.register_frame_set(single_src, 1, 2, 2, 1, 1, {{0, 0}});
+    ASSERT_TRUE(single_set) << single_set.detail;
+
+    auto one = ImageTool::image_compare_frames(
+        json{{"id", single_set.value}, {"requirement", "检查主体是否对齐"}}.dump(), ctx);
+    ASSERT_TRUE(one) << one.detail;
+    EXPECT_NE(one.value.find("无需对齐"), std::string::npos);
+
+    // requirement 必填非空
+    auto no_req = ImageTool::image_compare_frames(json{{"id", set_id}}.dump(), ctx);
+    EXPECT_FALSE(no_req);
+    EXPECT_NE(text_of(no_req).find("requirement"), std::string::npos);
+
+    auto empty_req =
+        ImageTool::image_compare_frames(json{{"id", set_id}, {"requirement", ""}}.dump(), ctx);
+    EXPECT_FALSE(empty_req);
+    EXPECT_NE(text_of(empty_req).find("requirement 为空"), std::string::npos);
+
+    // mode 非法时直接报错;first 合法,但仍需视觉模型
+    auto bad_mode = ImageTool::image_compare_frames(
+        json{{"id", set_id}, {"requirement", "检查主体是否对齐"}, {"mode", "all"}}.dump(), ctx);
+    EXPECT_FALSE(bad_mode);
+    EXPECT_NE(text_of(bad_mode).find("prev 或 first"), std::string::npos);
+
+    auto bad_mode_type = ImageTool::image_compare_frames(
+        json{{"id", set_id}, {"requirement", "检查主体是否对齐"}, {"mode", 1}}.dump(), ctx);
+    EXPECT_FALSE(bad_mode_type);
+    EXPECT_NE(text_of(bad_mode_type).find("必须是字符串"), std::string::npos);
+
+    auto first_no_vision = ImageTool::image_compare_frames(
+        json{{"id", set_id}, {"requirement", "检查主体是否对齐"}, {"mode", "first"}}.dump(), ctx);
+    EXPECT_FALSE(first_no_vision);
+    EXPECT_NE(text_of(first_no_vision).find("视觉模型"), std::string::npos);
+
+    // 多帧帧集未配置视觉模型时对齐失败,不修改偏移
+    auto no_vision = ImageTool::image_compare_frames(
+        json{{"id", set_id}, {"requirement", "检查主体是否对齐"}}.dump(), ctx);
+    EXPECT_FALSE(no_vision);
+    EXPECT_NE(text_of(no_vision).find("视觉模型"), std::string::npos);
 }
 
 // ===========================================================================
@@ -1129,8 +1398,8 @@ TEST(FileIndexTest, RegisterImageStaysInOutputDir)
     EXPECT_FALSE(index.register_image(""));
 }
 
-// 拆帧产物落 sprite_anim_frames_/<源图主干>/,按 _01 … _99 补零,顺序就是帧序
-TEST(FileIndexTest, RegisterFramesUsesSourceStem)
+// 帧集落点:.spriteAgent/frame_sets_/<源图 id>/01.png .. NN.png
+TEST(FileIndexTest, FrameSetRegisterLoadUpdate)
 {
     TempDir dir;
     ASSERT_TRUE(make_solid(dir.file("hero_atlas.png"), 8, 8, 4, 1, 2, 3, 255));
@@ -1144,19 +1413,121 @@ TEST(FileIndexTest, RegisterFramesUsesSourceStem)
     ASSERT_EQ(page.value.items.size(), 1u);
     const std::string src = page.value.items[0].id;
 
-    auto slots = index.register_frames(src, 3);
-    ASSERT_TRUE(slots) << slots.detail;
-    ASSERT_EQ(slots.value.size(), 3u);
-    EXPECT_NE(slots.value[0].abs_path.find("/sprite_anim_frames_/hero_atlas/hero_atlas_01.png"),
+    auto target = index.prepare_frame_set(src, 3);
+    ASSERT_TRUE(target) << target.detail;
+    EXPECT_NE(target.value.abs_dir.find("/.spriteAgent/frame_sets_/" + src), std::string::npos)
+        << target.value.abs_dir;
+    ASSERT_EQ(target.value.abs_paths.size(), 3u);
+    EXPECT_NE(target.value.abs_paths[0].find("/.spriteAgent/frame_sets_/" + src + "/01.png"),
               std::string::npos)
-        << slots.value[0].abs_path;
-    EXPECT_NE(slots.value[2].abs_path.find("hero_atlas_03.png"), std::string::npos)
-        << slots.value[2].abs_path;
+        << target.value.abs_paths[0];
+    EXPECT_NE(target.value.abs_paths[2].find("/.spriteAgent/frame_sets_/" + src + "/03.png"),
+              std::string::npos)
+        << target.value.abs_paths[2];
 
-    // 帧名只有两位,超过 99 落不到同一套命名里
-    EXPECT_FALSE(index.register_frames(src, 0));
-    EXPECT_FALSE(index.register_frames(src, 100));
-    EXPECT_FALSE(index.register_frames("nope_00000000", 3));
+    EXPECT_FALSE(index.prepare_frame_set(src, 0));
+    EXPECT_FALSE(index.prepare_frame_set(src, 100));
+    EXPECT_FALSE(index.prepare_frame_set("nope_00000000", 3));
+
+    ASSERT_TRUE(std::filesystem::create_directories(encoding::to_path(target.value.abs_dir)));
+    ASSERT_TRUE(make_solid(target.value.abs_paths[0], 4, 4, 4, 255, 0, 0, 255));
+    ASSERT_TRUE(make_solid(target.value.abs_paths[1], 6, 6, 4, 0, 255, 0, 255));
+    ASSERT_TRUE(make_solid(target.value.abs_paths[2], 8, 4, 4, 0, 0, 255, 255));
+
+    const std::vector<std::pair<int, int>> offsets = {{2, 1}, {1, 0}, {0, 1}};
+    auto set_id = index.register_frame_set(src, 3, 8, 6, 1, 3, offsets);
+    ASSERT_TRUE(set_id) << set_id.detail;
+    EXPECT_TRUE(starts_with(set_id.value, "set_hero_atlas_")) << set_id.value;
+
+    auto loaded = index.load_frame_set(set_id.value);
+    ASSERT_TRUE(loaded) << loaded.detail;
+    EXPECT_EQ(loaded.value.info.frame_count, 3);
+    EXPECT_EQ(loaded.value.info.canvas_w, 8);
+    EXPECT_EQ(loaded.value.info.canvas_h, 6);
+    EXPECT_EQ(loaded.value.info.rows, 1);
+    EXPECT_EQ(loaded.value.info.cols, 3);
+    EXPECT_EQ(loaded.value.info.offsets, offsets);
+    ASSERT_EQ(loaded.value.frames.size(), 3u);
+    EXPECT_EQ(loaded.value.frames[0].width, 4);
+    EXPECT_EQ(loaded.value.frames[1].height, 6);
+    EXPECT_EQ(loaded.value.frames[2].width, 8);
+
+    auto found = index.find_many({set_id.value});
+    ASSERT_TRUE(found);
+    ASSERT_EQ(found.value.size(), 1u);
+    EXPECT_TRUE(found.value[0].is_frame_set);
+    EXPECT_EQ(found.value[0].frame_count, 3);
+    EXPECT_EQ(found.value[0].offsets, offsets);
+
+    auto n = index.set_descriptions({{set_id.value, "英雄动画"}});
+    ASSERT_TRUE(n);
+    EXPECT_EQ(n.value, 1);
+    auto described = index.find_many({set_id.value});
+    ASSERT_TRUE(described);
+    ASSERT_EQ(described.value.size(), 1u);
+    EXPECT_EQ(described.value[0].description, "英雄动画");
+
+    auto located = index.locate(set_id.value);
+    EXPECT_FALSE(located);
+    EXPECT_NE(located.detail.find("帧集索引"), std::string::npos) << located.detail;
+
+    auto combined = index.list(false, 10);
+    ASSERT_TRUE(combined);
+    EXPECT_EQ(combined.value.total, 2);  // 源图 + 帧集
+    bool seen_set = false;
+    for (const auto& en : combined.value.items)
+    {
+        if (!en.is_frame_set)
+            continue;
+        seen_set = true;
+        EXPECT_EQ(en.rel_path, ".spriteAgent/frame_sets_/" + src + "/");
+        EXPECT_EQ(en.width, 8);
+        EXPECT_EQ(en.height, 6);
+        EXPECT_EQ(en.frame_count, 3);
+    }
+    EXPECT_TRUE(seen_set);
+
+    const std::vector<std::pair<int, int>> next = {{1, 0}, {0, 1}, {2, 2}};
+    ASSERT_TRUE(index.update_frame_set_offsets(set_id.value, 10, 8, next));
+    auto reloaded = index.load_frame_set(set_id.value);
+    ASSERT_TRUE(reloaded) << reloaded.detail;
+    EXPECT_EQ(reloaded.value.info.canvas_w, 10);
+    EXPECT_EQ(reloaded.value.info.canvas_h, 8);
+    EXPECT_EQ(reloaded.value.info.offsets, next);
+
+    std::filesystem::remove(encoding::to_path(target.value.abs_paths[1]));
+    auto broken = index.load_frame_set(set_id.value);
+    EXPECT_FALSE(broken);
+    EXPECT_NE(broken.detail.find("帧集文件发生变动"), std::string::npos) << broken.detail;
+
+    // 失效帧集在运行时被清理,不再留在索引里
+    auto gone = index.find_many({set_id.value});
+    ASSERT_TRUE(gone);
+    EXPECT_TRUE(gone.value.empty());
+}
+
+TEST(FileIndexTest, ScanIgnoresInternalFrameSets)
+{
+    TempDir dir;
+    ASSERT_TRUE(make_solid(dir.file("hero.png"), 4, 4, 4, 1, 2, 3, 255));
+
+    const std::string frame_dir = dir.file(".spriteAgent/frame_sets_/walk");
+    ASSERT_TRUE(std::filesystem::create_directories(encoding::to_path(frame_dir)));
+    ASSERT_TRUE(
+        make_solid(dir.file(".spriteAgent/frame_sets_/walk/01.png"), 4, 4, 4, 1, 2, 3, 255));
+    ASSERT_TRUE(
+        make_solid(dir.file(".spriteAgent/frame_sets_/walk/02.png"), 6, 4, 4, 1, 2, 3, 255));
+
+    file_index::FileIndex index;
+    ASSERT_TRUE(index.open(dir.root()));
+    ASSERT_TRUE(index.scan());
+
+    auto page = index.list(false, 10);
+    ASSERT_TRUE(page);
+    EXPECT_EQ(page.value.total, 1);  // 只索引普通图片,.spriteAgent 内部帧集不扫描
+    ASSERT_EQ(page.value.items.size(), 1u);
+    EXPECT_FALSE(page.value.items[0].is_frame_set);
+    EXPECT_EQ(page.value.items[0].rel_path, "hero.png");
 }
 
 // 登记时文件还没写,宽高是 0;写完盘调 update_size 补上

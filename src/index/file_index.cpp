@@ -4,9 +4,11 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdint>
 #include <filesystem>
 #include <stdexcept>
 #include <unordered_map>
+#include <utility>
 
 #include "common/encoding.hpp"
 #include "common/image_format.hpp"
@@ -24,20 +26,16 @@ constexpr std::size_t kMaxFiles = 20000;
 // 新文件的落点,工具层不拼路径
 constexpr char kSpriteDir[] = ".spriteAgent";
 constexpr char kOutputDir[] = "generated_images_";
-constexpr char kFrameDir[] = "sprite_anim_frames_";
+constexpr char kFrameSetsDir[] = "frame_sets_";
 constexpr char kTempDir[] = "temp_";
 
 // 帧名补零到两位,所以最多 99 帧
 constexpr int kMaxFrames = 99;
 
-// 递归时跳过的目录:以 . 开头的全跳过(.spriteAgent / .git / .venv),外加几个构建目录
+// 递归时跳过的目录:以 . 开头的全跳过
 bool skip_dir(const std::string& name)
 {
-    if (name.empty() || name[0] == '.')
-        return true;
-
-    return name == "build" || name == "node_modules" || name == "venv" || name == "__pycache__"
-           || name == "dist" || name == "out";
+    return name.empty() || name[0] == '.';
 }
 
 const char* const kSchemaSql = R"sql(
@@ -47,6 +45,26 @@ CREATE TABLE IF NOT EXISTS files (
     width       INTEGER NOT NULL,
     height      INTEGER NOT NULL,
     description TEXT NOT NULL DEFAULT ''
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS frame_sets (
+    id          TEXT PRIMARY KEY,
+    rel_dir     TEXT NOT NULL UNIQUE,
+    source_id   TEXT NOT NULL DEFAULT '',
+    canvas_w    INTEGER NOT NULL,
+    canvas_h    INTEGER NOT NULL,
+    frame_count INTEGER NOT NULL,
+    rows        INTEGER NOT NULL DEFAULT 0,
+    cols        INTEGER NOT NULL DEFAULT 0,
+    description TEXT NOT NULL DEFAULT ''
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS frame_offsets (
+    set_id   TEXT NOT NULL,
+    idx      INTEGER NOT NULL,
+    offset_x INTEGER NOT NULL,
+    offset_y INTEGER NOT NULL,
+    PRIMARY KEY (set_id, idx)
 ) STRICT;
 )sql";
 
@@ -113,6 +131,11 @@ std::string make_id(const std::string& rel_path)
     return stem_of(rel_path) + "_" + hex8(rel_path);
 }
 
+std::string make_set_id(const std::string& source_id)
+{
+    return "set_" + source_id;
+}
+
 // 8 位 hash 撞了才可能重,加 _2.._9 后缀
 std::string unique_id(SQLite::Database& db, const std::string& rel_path)
 {
@@ -162,6 +185,125 @@ file_index::Slot register_rel(SQLite::Database& db, const std::string& root, con
         throw std::runtime_error("id 冲突: " + rel);
 
     return {id, abs};
+}
+
+// 01.png..99.png 才算编号帧文件;其他文件名忽略
+bool parse_numbered_frame(const std::string& name, int& idx)
+{
+    if (name.size() != 6 || name[2] != '.' || name[3] != 'p' || name[4] != 'n' || name[5] != 'g')
+        return false;
+    if (std::isdigit(static_cast<unsigned char>(name[0])) == 0
+        || std::isdigit(static_cast<unsigned char>(name[1])) == 0)
+    {
+        return false;
+    }
+
+    idx = (name[0] - '0') * 10 + (name[1] - '0');
+    return true;
+}
+
+std::string frame_rel_path(const std::string& rel_dir, int idx)
+{
+    return rel_dir + "/" + pad2(idx) + ".png";
+}
+
+std::string frame_set_rel_dir(const std::string& source_id)
+{
+    return std::string(kSpriteDir) + "/" + kFrameSetsDir + "/" + source_id;
+}
+
+std::vector<std::pair<int, int>> read_offsets(SQLite::Database& db, const std::string& set_id)
+{
+    SQLite::Statement q(
+        db, "SELECT offset_x, offset_y FROM frame_offsets WHERE set_id = ? ORDER BY idx");
+    q.bind(1, set_id);
+
+    std::vector<std::pair<int, int>> out;
+    while (q.executeStep())
+        out.emplace_back(q.getColumn(0).getInt(), q.getColumn(1).getInt());
+    return out;
+}
+
+bool query_frame_set_info(SQLite::Database& db,
+                          const std::string& id,
+                          file_index::FrameSetInfo& out)
+{
+    SQLite::Statement q(
+        db,
+        "SELECT id, rel_dir, source_id, canvas_w, canvas_h, frame_count, rows, cols, description "
+        "FROM frame_sets WHERE id = ?");
+    q.bind(1, id);
+    if (!q.executeStep())
+        return false;
+
+    out.id = q.getColumn(0).getString();
+    out.rel_dir = q.getColumn(1).getString();
+    out.source_id = q.getColumn(2).getString();
+    out.canvas_w = q.getColumn(3).getInt();
+    out.canvas_h = q.getColumn(4).getInt();
+    out.frame_count = q.getColumn(5).getInt();
+    out.rows = q.getColumn(6).getInt();
+    out.cols = q.getColumn(7).getInt();
+    out.description = q.getColumn(8).getString();
+    return true;
+}
+
+void delete_frame_set_rows(SQLite::Database& db, const std::string& set_id)
+{
+    SQLite::Statement del_off(db, "DELETE FROM frame_offsets WHERE set_id = ?");
+    del_off.bind(1, set_id);
+    del_off.exec();
+
+    SQLite::Statement del_set(db, "DELETE FROM frame_sets WHERE id = ?");
+    del_set.bind(1, set_id);
+    del_set.exec();
+}
+
+void replace_offsets(SQLite::Database& db,
+                     const std::string& set_id,
+                     const std::vector<std::pair<int, int>>& offsets)
+{
+    SQLite::Statement del(db, "DELETE FROM frame_offsets WHERE set_id = ?");
+    del.bind(1, set_id);
+    del.exec();
+
+    SQLite::Statement ins(
+        db, "INSERT INTO frame_offsets (set_id, idx, offset_x, offset_y) VALUES (?, ?, ?, ?)");
+    for (std::size_t i = 0; i < offsets.size(); ++i)
+    {
+        ins.bind(1, set_id);
+        ins.bind(2, static_cast<int>(i + 1));
+        ins.bind(3, offsets[i].first);
+        ins.bind(4, offsets[i].second);
+        ins.exec();
+        ins.reset();
+    }
+}
+
+file_index::Entry read_file_entry(SQLite::Statement& q)
+{
+    file_index::Entry e;
+    e.id = q.getColumn(0).getString();
+    e.rel_path = q.getColumn(1).getString();
+    e.width = q.getColumn(2).getInt();
+    e.height = q.getColumn(3).getInt();
+    e.description = q.getColumn(4).getString();
+    return e;
+}
+
+file_index::Entry read_frame_set_entry(SQLite::Statement& q)
+{
+    file_index::Entry e;
+    e.id = q.getColumn(0).getString();
+    e.rel_path = q.getColumn(1).getString() + "/";
+    e.width = q.getColumn(2).getInt();
+    e.height = q.getColumn(3).getInt();
+    e.frame_count = q.getColumn(4).getInt();
+    e.rows = q.getColumn(5).getInt();
+    e.cols = q.getColumn(6).getInt();
+    e.description = q.getColumn(7).getString();
+    e.is_frame_set = true;
+    return e;
 }
 
 template <typename T, typename F>
@@ -304,7 +446,6 @@ Result<bool> file_index::FileIndex::scan()
                     {
                         const std::string rel =
                             generic_utf8(de.path().lexically_relative(m_impl->root_path));
-
                         int w = 0;
                         int h = 0;
                         if (!rel.empty() && Image::read_size(generic_utf8(de.path()), w, h))
@@ -383,40 +524,76 @@ std::string file_index::FileIndex::temp_preview_path(const std::string& id)
     return m_impl->root + "/" + kSpriteDir + "/" + kTempDir + "/" + id + ".png";
 }
 
-Result<std::vector<file_index::Slot>> file_index::FileIndex::register_frames(const std::string& id,
-                                                                             int count)
+Result<file_index::FrameSetTarget>
+file_index::FileIndex::prepare_frame_set(const std::string& source_id, int count)
 {
     if (count < 1 || count > kMaxFrames)
     {
-        return make_error<std::vector<Slot>>(Err::ToolFailed,
-                                             "帧数必须在 1-" + std::to_string(kMaxFrames)
-                                                 + " 之间,当前 " + std::to_string(count));
+        return make_error<FrameSetTarget>(Err::ToolFailed,
+                                          "帧数必须在 1-" + std::to_string(kMaxFrames)
+                                              + " 之间,当前 " + std::to_string(count));
     }
 
-    auto at = locate(id);
+    auto at = locate(source_id);
     if (!at)
-        return make_error<std::vector<Slot>>(at.err, at.detail);
+        return make_error<FrameSetTarget>(at.err, at.detail);
 
-    const std::string stem = file_stem(at.value.rel_path);
+    return attempt<FrameSetTarget>(
+        [this, source_id, count]()
+        {
+            const std::string rel_dir = frame_set_rel_dir(source_id);
 
-    return attempt<std::vector<Slot>>(
-        [this, &stem, count]()
+            FrameSetTarget out;
+            out.abs_dir = m_impl->root + "/" + rel_dir;
+            out.abs_paths.reserve(static_cast<std::size_t>(count));
+            for (int i = 1; i <= count; ++i)
+                out.abs_paths.push_back(m_impl->root + "/" + frame_rel_path(rel_dir, i));
+            return out;
+        });
+}
+
+Result<std::string>
+file_index::FileIndex::register_frame_set(const std::string& source_id,
+                                          int count,
+                                          int canvas_w,
+                                          int canvas_h,
+                                          int rows,
+                                          int cols,
+                                          const std::vector<std::pair<int, int>>& offsets)
+{
+    auto at = locate(source_id);
+    if (!at)
+        return make_error<std::string>(at.err, at.detail);
+
+    return attempt<std::string>(
+        [this, count, canvas_w, canvas_h, rows, cols, &offsets, source_id]()
         {
             SQLite::Database& db = m_impl->db();
-            const std::string dir = std::string(kFrameDir) + "/" + stem;
+            const std::string rel_dir = frame_set_rel_dir(source_id);
+            const std::string id = make_set_id(source_id);
 
-            SQLite::Transaction tr(db);  // 几十条 INSERT 走一个事务
+            SQLite::Transaction tr(db);
 
-            std::vector<Slot> out;
-            out.reserve(static_cast<std::size_t>(count));
-            for (int i = 1; i <= count; ++i)
-            {
-                out.push_back(
-                    register_rel(db, m_impl->root, dir + "/" + stem + "_" + pad2(i) + ".png"));
-            }
+            SQLite::Statement up(
+                db,
+                "INSERT INTO frame_sets (id, rel_dir, source_id, canvas_w, canvas_h, "
+                "frame_count, rows, cols) VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
+                "ON CONFLICT(rel_dir) DO UPDATE SET source_id = excluded.source_id, "
+                "canvas_w = excluded.canvas_w, canvas_h = excluded.canvas_h, "
+                "frame_count = excluded.frame_count, rows = excluded.rows, cols = excluded.cols");
+            up.bind(1, id);
+            up.bind(2, rel_dir);
+            up.bind(3, source_id);
+            up.bind(4, canvas_w);
+            up.bind(5, canvas_h);
+            up.bind(6, count);
+            up.bind(7, rows);
+            up.bind(8, cols);
+            up.exec();
 
+            replace_offsets(db, id, offsets);
             tr.commit();
-            return out;
+            return id;
         });
 }
 
@@ -444,6 +621,113 @@ Result<bool> file_index::FileIndex::update_size(const std::string& id)
         });
 }
 
+Result<file_index::FrameSet> file_index::FileIndex::load_frame_set(const std::string& id)
+{
+    try
+    {
+        SQLite::Database& db = m_impl->db();
+        FrameSetInfo info;
+        if (!query_frame_set_info(db, id, info))
+            return make_error<FrameSet>(Err::ToolFailed, "找不到帧集索引 " + id);
+        info.offsets = read_offsets(db, id);
+
+        const auto stale = [&](const std::string& why) -> Result<FrameSet>
+        {
+            SQLite::Transaction tr(db);
+            delete_frame_set_rows(db, id);
+            tr.commit();
+            std::string detail =
+                "帧集文件发生变动(" + why + "),已将该索引删除。源图索引: " + info.source_id;
+            return make_error<FrameSet>(Err::ToolFailed, detail);
+        };
+
+        const fs::path dir_path = encoding::to_path(m_impl->root + "/" + info.rel_dir);
+        std::error_code ec;
+        if (!fs::is_directory(dir_path, ec))
+            return stale("帧目录不存在");
+
+        std::vector<bool> seen(kMaxFrames + 1, false);
+        fs::directory_iterator it(dir_path, ec);
+        if (ec)
+            return stale("无法遍历帧目录");
+
+        const fs::directory_iterator end;
+        while (it != end)
+        {
+            ec.clear();
+            if (it->is_regular_file(ec))
+            {
+                const std::string name = encoding::path_to_utf8(it->path().filename());
+                int idx = 0;
+                if (parse_numbered_frame(name, idx))
+                {
+                    if (idx < 1 || idx > info.frame_count)
+                        return stale("存在超出帧数的编号帧 " + name);
+                    seen[idx] = true;
+                }
+            }
+            it.increment(ec);
+            if (ec)
+                return stale("帧目录遍历中断");
+        }
+
+        for (int i = 1; i <= info.frame_count; ++i)
+        {
+            if (!seen[i])
+                return stale("缺少 " + pad2(i) + ".png");
+        }
+
+        FrameSet out;
+        out.info = info;
+        const std::string abs_dir = m_impl->root + "/" + info.rel_dir;
+        out.frames.reserve(static_cast<std::size_t>(info.frame_count));
+        for (int i = 1; i <= info.frame_count; ++i)
+        {
+            const std::string path = abs_dir + "/" + pad2(i) + ".png";
+            int w = 0;
+            int h = 0;
+            if (!Image::read_size(path, w, h))
+                return stale(pad2(i) + ".png 无法读取");
+
+            const int ox = info.offsets[static_cast<std::size_t>(i - 1)].first;
+            const int oy = info.offsets[static_cast<std::size_t>(i - 1)].second;
+            if (ox < 0 || oy < 0 || ox > info.canvas_w - w || oy > info.canvas_h - h)
+                return stale(pad2(i) + ".png 尺寸与画布偏移不匹配");
+            out.frames.push_back({path, w, h});
+        }
+        return make_value(std::move(out));
+    }
+    catch (const std::exception& e)
+    {
+        return make_error<FrameSet>(Err::Storage, e.what());
+    }
+}
+
+Result<bool>
+file_index::FileIndex::update_frame_set_offsets(const std::string& id,
+                                                int canvas_w,
+                                                int canvas_h,
+                                                const std::vector<std::pair<int, int>>& offsets)
+{
+    return attempt<bool>(
+        [this, &id, canvas_w, canvas_h, &offsets]()
+        {
+            SQLite::Database& db = m_impl->db();
+            SQLite::Transaction tr(db);
+
+            SQLite::Statement upd(db,
+                                  "UPDATE frame_sets SET canvas_w = ?, canvas_h = ? WHERE id = ?");
+            upd.bind(1, canvas_w);
+            upd.bind(2, canvas_h);
+            upd.bind(3, id);
+            upd.exec();
+
+            replace_offsets(db, id, offsets);
+            tr.commit();
+            return true;
+        });
+}
+
 Result<file_index::Page> file_index::FileIndex::list(bool missing_only, int limit)
 {
     return attempt<Page>(
@@ -453,34 +737,47 @@ Result<file_index::Page> file_index::FileIndex::list(bool missing_only, int limi
             Page page;
 
             {
-                SQLite::Statement q(db, "SELECT COUNT(*) FROM files");
+                SQLite::Statement q(db,
+                                    "SELECT (SELECT COUNT(*) FROM files) + "
+                                    "(SELECT COUNT(*) FROM frame_sets), "
+                                    "(SELECT COUNT(*) FROM files WHERE description = '') + "
+                                    "(SELECT COUNT(*) FROM frame_sets WHERE description = '')");
                 q.executeStep();
                 page.total = q.getColumn(0).getInt();
-            }
-            {
-                SQLite::Statement q(db, "SELECT COUNT(*) FROM files WHERE description = ''");
-                q.executeStep();
-                page.missing = q.getColumn(0).getInt();
+                page.missing = q.getColumn(1).getInt();
             }
 
-            const char* const sql =
-                missing_only ? "SELECT id, rel_path, width, height, description FROM files "
-                               "WHERE description = '' ORDER BY rel_path LIMIT ?"
-                             : "SELECT id, rel_path, width, height, description FROM files "
-                               "ORDER BY rel_path LIMIT ?";
+            std::vector<Entry> items;
 
-            SQLite::Statement q(db, sql);
-            q.bind(1, limit);
-            while (q.executeStep())
             {
-                Entry e;
-                e.id = q.getColumn(0).getString();
-                e.rel_path = q.getColumn(1).getString();
-                e.width = q.getColumn(2).getInt();
-                e.height = q.getColumn(3).getInt();
-                e.description = q.getColumn(4).getString();
-                page.items.push_back(std::move(e));
+                const char* const sql =
+                    missing_only
+                        ? "SELECT id, rel_path, width, height, description FROM files "
+                          "WHERE description = '' LIMIT ?"
+                        : "SELECT id, rel_path, width, height, description FROM files LIMIT ?";
+                SQLite::Statement q(db, sql);
+                q.bind(1, limit);
+                while (q.executeStep())
+                    items.push_back(read_file_entry(q));
             }
+
+            {
+                const char* const sql =
+                    missing_only
+                        ? "SELECT id, rel_dir, canvas_w, canvas_h, frame_count, rows, cols, "
+                          "description FROM frame_sets WHERE description = '' LIMIT ?"
+                        : "SELECT id, rel_dir, canvas_w, canvas_h, frame_count, rows, cols, "
+                          "description FROM frame_sets LIMIT ?";
+                SQLite::Statement q(db, sql);
+                q.bind(1, limit);
+                while (q.executeStep())
+                    items.push_back(read_frame_set_entry(q));
+            }
+
+            if (static_cast<int>(items.size()) > limit)
+                items.resize(static_cast<std::size_t>(limit));
+
+            page.items = std::move(items);
             return page;
         });
 }
@@ -497,20 +794,32 @@ file_index::FileIndex::find_many(const std::vector<std::string>& ids)
 
             for (const std::string& id : ids)
             {
-                SQLite::Statement q(db,
-                                    "SELECT id, rel_path, width, height, description FROM files "
-                                    "WHERE id = ?");
-                q.bind(1, id);
-                if (!q.executeStep())
-                    continue;  // 查不到的跳过,返回条数可能少于 ids
+                {
+                    SQLite::Statement q(
+                        db,
+                        "SELECT id, rel_path, width, height, description FROM files "
+                        "WHERE id = ?");
+                    q.bind(1, id);
+                    if (q.executeStep())
+                    {
+                        out.push_back(read_file_entry(q));
+                        continue;
+                    }
+                }
 
-                Entry e;
-                e.id = q.getColumn(0).getString();
-                e.rel_path = q.getColumn(1).getString();
-                e.width = q.getColumn(2).getInt();
-                e.height = q.getColumn(3).getInt();
-                e.description = q.getColumn(4).getString();
-                out.push_back(std::move(e));
+                {
+                    SQLite::Statement q(
+                        db,
+                        "SELECT id, rel_dir, canvas_w, canvas_h, frame_count, rows, cols, "
+                        "description FROM frame_sets WHERE id = ?");
+                    q.bind(1, id);
+                    if (q.executeStep())
+                    {
+                        Entry e = read_frame_set_entry(q);
+                        e.offsets = read_offsets(db, e.id);
+                        out.push_back(std::move(e));
+                    }
+                }
             }
             return out;
         });
@@ -531,7 +840,16 @@ Result<int> file_index::FileIndex::set_descriptions(
                 SQLite::Statement upd(db, "UPDATE files SET description = ? WHERE id = ?");
                 upd.bind(1, kv.second);
                 upd.bind(2, kv.first);
-                n += upd.exec();  // 返回受影响行数,id 不存在就是 0
+                int changed = upd.exec();
+                if (changed == 0)
+                {
+                    SQLite::Statement upd_set(db,
+                                              "UPDATE frame_sets SET description = ? WHERE id = ?");
+                    upd_set.bind(1, kv.second);
+                    upd_set.bind(2, kv.first);
+                    changed = upd_set.exec();
+                }
+                n += changed;  // 返回受影响行数,id 不存在就是 0
             }
 
             tr.commit();
@@ -547,7 +865,15 @@ Result<file_index::Located> file_index::FileIndex::locate(const std::string& id)
         SQLite::Statement q(db, "SELECT rel_path FROM files WHERE id = ?");
         q.bind(1, id);
         if (!q.executeStep())
+        {
+            SQLite::Statement s(db, "SELECT 1 FROM frame_sets WHERE id = ?");
+            s.bind(1, id);
+            if (s.executeStep())
+            {
+                return make_error<Located>(Err::ToolFailed, "这是帧集索引,不是普通图片: " + id);
+            }
             return make_error<Located>(Err::ToolFailed, "找不到索引 " + id);
+        }
 
         Located out;
         out.rel_path = q.getColumn(0).getString();

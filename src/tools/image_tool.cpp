@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <filesystem>
 #include <fstream>
 #include <json.hpp>
 #include <string>
@@ -28,8 +29,6 @@ namespace
 {
 
 constexpr long long kMaxDim = Image::MAX_IMAGE_DIMENSION;
-constexpr std::size_t kMaxFrames = 99;
-constexpr int kMaxGridSide = 4096;
 
 // ---------- 参数解析 ----------
 // 每个 helper 只做一件事,失败原因写进 ToolResult,调用方 if (!helper(...)) return e;
@@ -41,18 +40,18 @@ bool parse_object(const std::string& argument, json& j, ToolResult& e)
     return false;
 }
 
-// 图片参数只有 id
+// 索引 id 参数:普通图片或帧集都算索引
 bool parse_id(const json& j, std::string& id, ToolResult& e)
 {
     if (!json_util::get_str(j, "id", id) || id.empty())
     {
-        e = tool_fail("缺少非空的字符串参数 id(图片索引 ID,用 index_list 查)");
+        e = tool_fail("缺少非空的字符串参数 id(索引 ID)");
         return false;
     }
     return true;
 }
 
-// 索引 id 数组,拼接的帧列表和生图的输入图都用它
+// 索引 id 数组,生图的输入图用它
 bool parse_id_array(const json& j, const char* key, std::vector<std::string>& out, ToolResult& e)
 {
     const auto it = j.find(key);
@@ -64,11 +63,6 @@ bool parse_id_array(const json& j, const char* key, std::vector<std::string>& ou
     if (it->empty())
     {
         e = tool_fail(std::string(key) + " 不能为空");
-        return false;
-    }
-    if (it->size() > kMaxFrames)
-    {
-        e = tool_fail(std::string(key) + " 数量过多(上限 " + std::to_string(kMaxFrames) + ")");
         return false;
     }
 
@@ -83,15 +77,6 @@ bool parse_id_array(const json& j, const char* key, std::vector<std::string>& ou
         out.push_back(item.get<std::string>());
     }
     return true;
-}
-
-// 可选的整数字段:没给就保持 out 原值不动
-bool opt_int(const json& j, const char* key, int& out, ToolResult& e)
-{
-    if (json_util::get_int_opt(j, key, out))
-        return true;
-    e = tool_fail(std::string("参数 ") + key + " 必须是整数");
-    return false;
 }
 
 // ---------- 索引 ----------
@@ -169,6 +154,123 @@ bool load_image(const std::string& path, Image& img, ToolResult& e)
     {
         e = tool_fail("无法读取图片(文件不存在,或文件头不是 png): " + path);
         return false;
+    }
+    return true;
+}
+
+bool load_frame_set(const ToolContext& ctx,
+                    const std::string& id,
+                    file_index::FrameSet& out,
+                    ToolResult& e)
+{
+    if (ctx.index == nullptr || !ctx.index->is_open())
+    {
+        e = tool_fail("工作目录索引未启用");
+        return false;
+    }
+
+    auto r = ctx.index->load_frame_set(id);
+    if (!r)
+    {
+        e = tool_fail(r.err, r.detail);
+        return false;
+    }
+    out = std::move(r.value);
+    return true;
+}
+
+bool load_frame_set_images(const file_index::FrameSet& fs,
+                           std::vector<Image>& frames,
+                           ToolResult& e)
+{
+    frames.clear();
+    frames.reserve(fs.frames.size());
+    for (const auto& f : fs.frames)
+    {
+        Image img;
+        if (!load_image(f.abs_path, img, e))
+            return false;
+        frames.push_back(std::move(img));
+    }
+    return true;
+}
+
+bool normalize_offsets(const file_index::FrameSet& fs,
+                       const std::vector<std::pair<long long, long long>>& raw,
+                       int& canvas_w,
+                       int& canvas_h,
+                       std::vector<std::pair<int, int>>& out,
+                       std::string& err)
+{
+    const std::size_t n = fs.frames.size();
+
+    long long min_x = raw[0].first;
+    long long min_y = raw[0].second;
+    long long max_x = raw[0].first + fs.frames[0].width;
+    long long max_y = raw[0].second + fs.frames[0].height;
+    for (std::size_t i = 1; i < n; ++i)
+    {
+        min_x = std::min(min_x, raw[i].first);
+        min_y = std::min(min_y, raw[i].second);
+        max_x = std::max(max_x, raw[i].first + fs.frames[i].width);
+        max_y = std::max(max_y, raw[i].second + fs.frames[i].height);
+    }
+
+    const long long new_w = max_x - min_x;
+    const long long new_h = max_y - min_y;
+
+    if (new_w > Image::MAX_IMAGE_DIMENSION || new_h > Image::MAX_IMAGE_DIMENSION)
+    {
+        err = "偏移调整后画布 " + std::to_string(new_w) + "x" + std::to_string(new_h)
+              + " 超过单图上限 " + std::to_string(Image::MAX_IMAGE_DIMENSION);
+        return false;
+    }
+
+    canvas_w = static_cast<int>(new_w);
+    canvas_h = static_cast<int>(new_h);
+    out.resize(n);
+    for (std::size_t i = 0; i < n; ++i)
+    {
+        out[i] = {static_cast<int>(raw[i].first - min_x), static_cast<int>(raw[i].second - min_y)};
+    }
+    return true;
+}
+
+bool clear_old_frames(const std::string& abs_dir, ToolResult& e)
+{
+    namespace fs = std::filesystem;
+    const fs::path dir = encoding::to_path(abs_dir);
+    std::error_code ec;
+    fs::directory_iterator it(dir, ec);
+    if (ec)
+    {
+        e = tool_fail("无法读取帧目录: " + abs_dir);
+        return false;
+    }
+
+    const fs::directory_iterator end;
+    while (it != end)
+    {
+        ec.clear();
+        if (it->is_regular_file(ec))
+        {
+            const std::string name = encoding::path_to_utf8(it->path().filename());
+            if (image_format::is_png_path(name))
+            {
+                fs::remove(it->path(), ec);
+                if (ec)
+                {
+                    e = tool_fail("清理旧帧失败: " + name);
+                    return false;
+                }
+            }
+        }
+        it.increment(ec);
+        if (ec)
+        {
+            e = tool_fail("遍历帧目录失败: " + abs_dir);
+            return false;
+        }
     }
     return true;
 }
@@ -254,96 +356,40 @@ recognize_path(const std::string& path, const std::string& requirement, const To
     return tool_ok(text);
 }
 
-// 原图坐标 -> 缩略图坐标。画框和给模型的文本共用,保证两边对得上
-int preview_coord(int v, double ratio)
+// 原图坐标 -> 缩略图坐标,给视觉模型报框位置用
+int preview_coord(int v, double scale)
 {
-    return static_cast<int>(std::lround(static_cast<double>(v) * ratio));
+    return static_cast<int>(std::lround(static_cast<double>(v) * scale));
 }
 
-// 把包围盒画成红框缩略图。最长边夹在 [512, 768],太小看不清,太大费 token。
-// 返回实际缩放比(0 = 失败),调用方按它换算坐标
-double
-save_bounds_preview(const Image& src, const std::vector<Rect>& bounds, const std::string& path)
+// 所有预览图共用同一缩放规则.
+Image scale_preview(const Image& src, double* scale_x = nullptr, double* scale_y = nullptr)
 {
-    constexpr int kMinSide = 512;
-    constexpr int kMaxSide = 768;
-    const int side = std::max(src.width(), src.height());
+    constexpr int kMinSide = 768;
+    constexpr int kMaxSide = 1024;
+    if (src.empty())
+        return {};
 
+    const int side = std::max(src.width(), src.height());
     double factor = 1.0;
     if (side > kMaxSide)
         factor = static_cast<double>(kMaxSide) / static_cast<double>(side);
     else if (side < kMinSide)
         factor = static_cast<double>(kMinSide) / static_cast<double>(side);
 
-    Image preview = src;  // 拷一份,不动入参
-    if (factor != 1.0 && !preview.scale(static_cast<float>(factor), static_cast<float>(factor)))
-        return 0.0;
+    const int tw =
+        std::max(1, static_cast<int>(std::lround(static_cast<double>(src.width()) * factor)));
+    const int th =
+        std::max(1, static_cast<int>(std::lround(static_cast<double>(src.height()) * factor)));
 
-    // 实际缩放比按缩放后的尺寸算,和 Image::scale 内部的取整保持一致
-    const double ratio = static_cast<double>(preview.width()) / static_cast<double>(src.width());
-
-    const int tw = preview.width();
-    const int th = preview.height();
-    const std::size_t w = static_cast<std::size_t>(tw);
-    const std::size_t h = static_cast<std::size_t>(th);
-
-    unsigned char* px = preview.mutableData();
-
-    // 铺白底:按 alpha 混到白色,最后统一置不透明。服务端怎么合成 alpha 不可控,
-    // 自己铺一次,深色角色才不会糊成一片
-    for (std::size_t i = 0; i < w * h; ++i)
-    {
-        const int a = px[i * 4 + 3];
-        for (std::size_t c = 0; c < 3; ++c)
-        {
-            px[i * 4 + c] = static_cast<unsigned char>(
-                (static_cast<int>(px[i * 4 + c]) * a + 255 * (255 - a)) / 255);
-        }
-        px[i * 4 + 3] = 255;
-    }
-
-    const auto put = [px, w, h](int x, int y, int r, int g, int b)
-    {
-        if (x < 0 || y < 0 || static_cast<std::size_t>(x) >= w || static_cast<std::size_t>(y) >= h)
-        {
-            return;
-        }
-        const std::size_t i = (static_cast<std::size_t>(y) * w + static_cast<std::size_t>(x)) * 4;
-        px[i] = static_cast<unsigned char>(r);
-        px[i + 1] = static_cast<unsigned char>(g);
-        px[i + 2] = static_cast<unsigned char>(b);
-    };
-
-    // 坐标按 ratio 换算到缩略图
-    const auto draw_frame = [&put, tw, th, ratio](const Rect& r)
-    {
-        const int px = 3;
-        const int x0 = std::max(0, preview_coord(r.x, ratio));
-        const int y0 = std::max(0, preview_coord(r.y, ratio));
-        const int x1 = std::min(tw - 1, preview_coord(r.x + r.w, ratio) - 1);
-        const int y1 = std::min(th - 1, preview_coord(r.y + r.h, ratio) - 1);
-        for (int i = 1; i <= px; ++i)
-        {
-            for (int x = x0 - i; x <= x1 + i; ++x)
-            {
-                put(x, y0 - i, 220, 30, 30);
-                put(x, y1 + i, 220, 30, 30);
-            }
-
-            for (int y = y0 - i; y <= y1 + i; ++y)
-            {
-                put(x0 - i, y, 220, 30, 30);
-                put(x1 + i, y, 220, 30, 30);
-            }
-        }
-    };
-
-    for (const Rect& r : bounds)
-        draw_frame(r);
-
-    if (!preview.save(path))
-        return 0.0;
-    return ratio;
+    Image out = src;
+    if ((out.width() != tw || out.height() != th) && !out.resize(tw, th))
+        return {};
+    if (scale_x)
+        *scale_x = static_cast<double>(tw) / static_cast<double>(src.width());
+    if (scale_y)
+        *scale_y = static_cast<double>(th) / static_cast<double>(src.height());
+    return out;
 }
 
 }  // namespace
@@ -401,24 +447,19 @@ ToolResult ImageTool::generate_image(const std::string& argument, const ToolCont
     std::vector<adapter::ImageInput> inputs;
 
     const auto ids_it = j.find("image_ids");
-    if (ids_it != j.end() && !ids_it->is_null())
+    if (ids_it != j.end() && !ids_it->is_null() && !(ids_it->is_array() && ids_it->empty()))
     {
-        if (!ids_it->is_array())
-            return tool_fail("image_ids 必须是索引 id 数组");
-
-        if (ids_it->size() > kMaxInputImages)
+        std::vector<std::string> ids;
+        if (!parse_id_array(j, "image_ids", ids, e))
+            return e;
+        if (ids.size() > kMaxInputImages)
         {
             return tool_fail("image_ids 最多 " + std::to_string(kMaxInputImages) + " 张,当前给了 "
-                             + std::to_string(ids_it->size()) + " 张");
+                             + std::to_string(ids.size()) + " 张");
         }
 
-        for (const auto& item : *ids_it)
+        for (const std::string& id : ids)
         {
-            if (!item.is_string() || item.get_ref<const std::string&>().empty())
-                return tool_fail("image_ids 里必须全是非空的索引 id");
-
-            const std::string id = item.get<std::string>();
-
             file_index::Located at;
             if (!locate_id(ctx, id, at, e))
                 return tool_fail("输入图 " + id + ": " + e.detail);
@@ -588,89 +629,30 @@ ToolResult ImageTool::image_stitch(const std::string& argument, const ToolContex
     if (!parse_name(j, out_name, e))
         return e;
 
-    std::vector<std::string> ids;
-    if (!parse_id_array(j, "frame_ids", ids, e))
+    std::string id;
+    if (!parse_id(j, id, e))
         return e;
 
-    // ---- 逐帧读入 ----
+    file_index::FrameSet fs;
+    if (!load_frame_set(ctx, id, fs, e))
+        return e;
+
     std::vector<Image> frames;
-    frames.reserve(ids.size());
-    for (std::size_t i = 0; i < ids.size(); ++i)
-    {
-        const std::string at = "frame_ids[" + std::to_string(i) + "]";
-
-        file_index::Located loc;
-        if (!locate_id(ctx, ids[i], loc, e))
-            return tool_fail(at + " " + e.detail);
-
-        Image img;
-        if (!load_image(loc.abs_path, img, e))
-            return tool_fail(at + " " + e.detail);
-
-        frames.push_back(std::move(img));
-    }
+    if (!load_frame_set_images(fs, frames, e))
+        return e;
 
     const int n = static_cast<int>(frames.size());
+    const int rows = fs.info.rows;
+    const int cols = fs.info.cols;
 
-    // ---- 单帧格子尺寸取最大的,帧不缩放 ----
-    int frame_w = 1;
-    int frame_h = 1;
-    for (const auto& f : frames)
-    {
-        frame_w = std::max(frame_w, f.width());
-        frame_h = std::max(frame_h, f.height());
-    }
-
-    // ---- 网格:行列只给一个就推另一个,都不给就取接近正方形的排布 ----
-    int rows = 0;
-    int cols = 0;
-    if (!opt_int(j, "rows", rows, e))
-        return e;
-    if (!opt_int(j, "cols", cols, e))
-        return e;
-    if (rows < 0 || cols < 0)
-        return tool_fail("参数 rows / cols 不能为负");
-
-    if (rows == 0 && cols == 0)
-    {
-        cols = static_cast<int>(std::ceil(std::sqrt(static_cast<double>(n))));
-        rows = (n + cols - 1) / cols;
-    }
-    else if (rows == 0)
-    {
-        rows = (n + cols - 1) / cols;
-    }
-    else if (cols == 0)
-    {
-        cols = (n + rows - 1) / rows;
-    }
-    if (rows > kMaxGridSide || cols > kMaxGridSide)
-    {
-        return tool_fail("参数 rows / cols 超过上限 " + std::to_string(kMaxGridSide));
-    }
-    if (rows * cols < n)
-    {
-        return tool_fail("网格放不下:rows*cols=" + std::to_string(rows * cols) + " 小于帧数 "
-                         + std::to_string(n) + ",请调大 rows 或 cols");
-    }
-
-    const long long merged_w = static_cast<long long>(cols) * frame_w;
-    const long long merged_h = static_cast<long long>(rows) * frame_h;
+    const int cell_w = fs.info.canvas_w;
+    const int cell_h = fs.info.canvas_h;
+    const long long merged_w = static_cast<long long>(cols) * cell_w;
+    const long long merged_h = static_cast<long long>(rows) * cell_h;
     if (merged_w > kMaxDim || merged_h > kMaxDim)
     {
-        return tool_fail("拼出来的图集是 " + std::to_string(merged_w) + "x"
-                         + std::to_string(merged_h) + ",超过单图上限 " + std::to_string(kMaxDim)
-                         + ";请缩小单帧格子或减少行列");
-    }
-
-    // ---- 其余可调参数 ----
-    bool auto_trim = true;
-    if (j.contains("auto_trim"))
-    {
-        auto it = j.find("auto_trim");
-        if (!it->is_boolean())
-            return tool_fail("参数 auto_trim 必须是 true 或 false");
-        auto_trim = it->get<bool>();
+        return tool_fail("帧集拼出的图集是 " + std::to_string(merged_w) + "x"
+                         + std::to_string(merged_h) + ",超过单图上限 " + std::to_string(kMaxDim));
     }
 
     // ---- 拼 ----
@@ -681,18 +663,181 @@ ToolResult ImageTool::image_stitch(const std::string& argument, const ToolContex
     if (!ensure_parent(slot.abs_path, e))
         return e;
 
-    if (!sprite::stitch(frames, slot.abs_path, rows, cols, auto_trim))
-        return tool_fail("拼接失败(合并尺寸超限或写入失败)");
+    if (!sprite::stitch(frames, fs.info.offsets, cell_w, cell_h, rows, cols, slot.abs_path))
+        return tool_fail("拼接失败(尺寸超限或写入失败)");
 
     refresh_size(ctx, slot.id);
 
     std::string msg = "已拼接 " + std::to_string(n) + " 帧 -> " + slot.id;
     msg += "\n网格: " + std::to_string(rows) + " 行 x " + std::to_string(cols) + " 列,单帧 "
-           + std::to_string(frame_w) + "x" + std::to_string(frame_h) + ",输出 "
+           + std::to_string(cell_w) + "x" + std::to_string(cell_h) + ",输出 "
            + std::to_string(merged_w) + "x" + std::to_string(merged_h);
-    msg += "\n对齐: 原尺寸居中";
-    msg += auto_trim ? ",自动裁边开" : ",自动裁边关";
+    msg += "\n对齐: 按帧集偏移";
     return tool_ok(msg);
+}
+
+ToolResult ImageTool::image_compare_frames(const std::string& argument, const ToolContext& ctx)
+{
+    json j;
+    ToolResult e;
+    if (!parse_object(argument, j, e))
+        return e;
+
+    std::string id;
+    if (!parse_id(j, id, e))
+        return e;
+
+    std::string requirement;
+    if (!json_util::get_str(j, "requirement", requirement))
+        return tool_fail("缺少字符串参数 requirement");
+    if (requirement.empty())
+        return tool_fail("requirement 为空");
+
+    std::string mode = "prev";
+    if (!json_util::get_str_opt(j, "mode", mode))
+        return tool_fail("参数 mode 必须是字符串");
+    if (mode != "prev" && mode != "first")
+        return tool_fail("参数 mode 只能是 prev 或 first");
+    const bool compare_first = mode == "first";
+
+    file_index::FrameSet fs;
+    if (!load_frame_set(ctx, id, fs, e))
+        return e;
+
+    const int n = fs.info.frame_count;
+    if (n == 1)
+        return tool_ok("帧集 " + id + " 只有 1 帧,无需对齐");
+
+    std::vector<Image> frames;
+    if (!load_frame_set_images(fs, frames, e))
+        return e;
+
+    const int pair_count = n - 1;
+    const int rows = fs.info.rows;
+    const int cols = fs.info.cols;
+
+    Image full;
+    if (!sprite::make_align_preview(frames,
+                                    fs.info.offsets,
+                                    fs.info.canvas_w,
+                                    fs.info.canvas_h,
+                                    rows,
+                                    cols,
+                                    compare_first,
+                                    full))
+    {
+        return tool_fail("生成帧叠加预览图失败(画布/网格超限)");
+    }
+
+    const Image preview = scale_preview(full);
+    if (preview.empty())
+        return tool_fail("生成帧叠加预览图失败(预览缩放失败)");
+
+    const std::string overlay_path = ctx.index->temp_preview_path(id + "_overlay");
+    if (!commit(preview, overlay_path, e))
+        return e;
+
+    std::string prompt;
+    if (compare_first)
+    {
+        prompt =
+            "你是动画帧对齐助手。只根据帧叠加预览图,判断每一格中当前帧相对第 1 "
+            "帧的主体位置偏移,并给出调整方向建议;保留正常动作。\n"
+            "叠加图规则:按从左到右、从上到下,第 k 个有效格子对应帧对 (1, k+1):洋红色是第 1 "
+            "帧,荧光绿色是当前帧 k+1,重叠处白色,深灰色是空白背景。\n"
+            "只输出纯文本,每个当前帧一行,例如:帧 2:当前帧相对帧 1 偏左上,建议将帧 2 向右下调整。"
+            "若主体基本对齐或变化属于正常动作,写:帧 2:无需调整。";
+    }
+    else
+    {
+        prompt =
+            "你是动画帧对齐助手。只根据相邻帧叠加预览图,"
+            "判断每一对相邻帧中当前帧相对前一帧的主体位置偏移,并给出调整方向建议;保留正常动作。\n"
+            "叠加图规则:按从左到右、从上到下,第 k 个有效格子对应帧对 (k, k+1):洋红色是前一帧 "
+            "k,荧光绿色是当前帧 k+1,重叠处白色,深灰色是空白背景。\n"
+            "只输出纯文本,每个帧对一行,例如:帧 2:当前帧相对前一帧偏左上,建议将帧 2 向右下调整。"
+            "若主体基本对齐或变化属于正常动作,写:帧 2:无需调整。";
+    }
+
+    prompt += "本张图片共 " + std::to_string(pair_count) + " 个有效格子。\n";
+    prompt += "本次任务要求:" + requirement;
+    ToolResult resp = recognize_path(overlay_path, prompt, ctx);
+    if (!resp)
+        return resp;
+    return tool_ok("帧集 " + id + " 对齐建议:\n" + resp.value);
+}
+
+ToolResult ImageTool::image_adjust_frames(const std::string& argument, const ToolContext& ctx)
+{
+    json j;
+    ToolResult e;
+    if (!parse_object(argument, j, e))
+        return e;
+
+    std::string id;
+    if (!parse_id(j, id, e))
+        return e;
+
+    file_index::FrameSet fs;
+    if (!load_frame_set(ctx, id, fs, e))
+        return e;
+
+    const auto it = j.find("adjustments");
+    if (it == j.end() || !it->is_array() || it->empty())
+        return tool_fail("缺少非空数组参数 adjustments");
+
+    const int n = fs.info.frame_count;
+    std::vector<std::pair<long long, long long>> raw(static_cast<std::size_t>(n));
+    for (int i = 0; i < n; ++i)
+    {
+        raw[static_cast<std::size_t>(i)] = {fs.info.offsets[static_cast<std::size_t>(i)].first,
+                                            fs.info.offsets[static_cast<std::size_t>(i)].second};
+    }
+
+    for (std::size_t k = 0; k < it->size(); ++k)
+    {
+        const auto& item = (*it)[k];
+        const std::string at = "adjustments[" + std::to_string(k) + "]";
+        if (!item.is_object())
+            return tool_fail(at + " 必须是对象");
+
+        int frame = 0;
+        int dx = 0;
+        int dy = 0;
+        if (!json_util::get_int(item, "frame", frame))
+            return tool_fail(at + ".frame 必须是整数");
+        if (frame < 2 || frame > n)
+        {
+            return tool_fail(at + ".frame 必须在 2-" + std::to_string(n)
+                             + " 之间(第 1 帧是基准帧,不可调整)");
+        }
+        if (!json_util::get_int(item, "dx", dx) || !json_util::get_int(item, "dy", dy))
+            return tool_fail(at + " 的 dx / dy 必须是整数");
+
+        const std::size_t idx = static_cast<std::size_t>(frame - 1);
+        raw[idx].first += dx;
+        raw[idx].second += dy;
+    }
+
+    int new_w = 0;
+    int new_h = 0;
+    std::vector<std::pair<int, int>> new_offsets;
+    std::string err;
+    if (!normalize_offsets(fs, raw, new_w, new_h, new_offsets, err))
+        return tool_fail(err);
+
+    auto upd = ctx.index->update_frame_set_offsets(id, new_w, new_h, new_offsets);
+    if (!upd)
+        return tool_fail(upd.err, upd.detail);
+
+    std::string msg = "已调整帧集 " + id;
+    if (new_w != fs.info.canvas_w || new_h != fs.info.canvas_h)
+    {
+        msg += "\n画布: " + std::to_string(fs.info.canvas_w) + "x"
+               + std::to_string(fs.info.canvas_h) + " -> " + std::to_string(new_w) + "x"
+               + std::to_string(new_h);
+    }
+    return tool_ok(std::move(msg));
 }
 
 ToolResult ImageTool::image_split_frames(const std::string& argument, const ToolContext& ctx)
@@ -734,8 +879,16 @@ ToolResult ImageTool::image_split_frames(const std::string& argument, const Tool
             return;
         }
 
-        const double ratio = save_bounds_preview(src, bounds, preview_path);
-        if (ratio <= 0.0)
+        Image full;
+        if (!sprite::make_bounds_preview(src, bounds, full))
+        {
+            merge_note = "生成标注缩略图失败,跳过包围盒合并";
+            return;
+        }
+        double scale_x = 1.0;
+        double scale_y = 1.0;
+        const Image preview = scale_preview(full, &scale_x, &scale_y);
+        if (preview.empty() || !preview.save(preview_path))
         {
             merge_note = "生成标注缩略图失败,跳过包围盒合并";
             return;
@@ -746,10 +899,10 @@ ToolResult ImageTool::image_split_frames(const std::string& argument, const Tool
         for (std::size_t i = 0; i < bounds.size(); ++i)
         {
             const Rect& r = bounds[i];
-            list += std::to_string(i) + ": x=" + std::to_string(preview_coord(r.x, ratio))
-                    + " y=" + std::to_string(preview_coord(r.y, ratio))
-                    + " w=" + std::to_string(std::max(1, preview_coord(r.w, ratio)))
-                    + " h=" + std::to_string(std::max(1, preview_coord(r.h, ratio))) + "\n";
+            list += std::to_string(i) + ": x=" + std::to_string(preview_coord(r.x, scale_x))
+                    + " y=" + std::to_string(preview_coord(r.y, scale_y))
+                    + " w=" + std::to_string(std::max(1, preview_coord(r.w, scale_x)))
+                    + " h=" + std::to_string(std::max(1, preview_coord(r.h, scale_y))) + "\n";
         }
 
         const std::string requirement =
@@ -860,23 +1013,42 @@ ToolResult ImageTool::image_split_frames(const std::string& argument, const Tool
 
     const int n = static_cast<int>(frames.size());
 
-    // 名字和落点都由索引给,这里只按顺序写
-    auto slots = ctx.index->register_frames(id, n);
-    if (!slots)
-        return tool_fail(slots.detail);
+    int canvas_w = 0;
+    int canvas_h = 0;
+    for (const auto& f : frames)
+    {
+        canvas_w = std::max(canvas_w, f.width());
+        canvas_h = std::max(canvas_h, f.height());
+    }
+    std::vector<std::pair<int, int>> offsets;
+    offsets.reserve(frames.size());
+    for (const auto& f : frames)
+        offsets.emplace_back((canvas_w - f.width()) / 2, (canvas_h - f.height()) / 2);
+
+    auto target = ctx.index->prepare_frame_set(id, n);
+    if (!target)
+        return tool_fail(target.err, target.detail);
+
+    if (!ensure_parent(target.value.abs_paths.front(), e))
+        return e;
+    if (!clear_old_frames(target.value.abs_dir, e))
+        return e;
 
     for (std::size_t i = 0; i < frames.size(); ++i)
     {
-        if (!commit(frames[i], slots.value[i].abs_path, e))
+        if (!commit(frames[i], target.value.abs_paths[i], e))
             return e;
-
-        refresh_size(ctx, slots.value[i].id);
     }
 
-    std::string msg = "已拆出 " + std::to_string(n) + " 帧: " + id + " (" + size_of(img) + ")";
+    auto set_id = ctx.index->register_frame_set(id, n, canvas_w, canvas_h, rows, cols, offsets);
+    if (!set_id)
+        return tool_fail(set_id.err, set_id.detail);
 
-    msg += "\n索引: " + slots.value.front().id + "~" + slots.value.back().id + " 等共 "
-           + std::to_string(slots.value.size()) + " 个";
+    std::string msg =
+        "已拆出 " + std::to_string(n) + " 帧, 源图: " + id + " (" + size_of(img) + ")";
+    msg += "\n帧集索引: " + set_id.value;
+    msg += "\n画布: " + std::to_string(canvas_w) + "x" + std::to_string(canvas_h) + ", 网格: "
+           + std::to_string(rows) + " 行 x " + std::to_string(cols) + " 列, 初始偏移: 居中";
     if (!merge_note.empty())
         msg += "\n" + merge_note;
     return tool_ok(msg);

@@ -78,39 +78,63 @@ std::vector<std::shared_ptr<const ToolEntry>> make_builtin_entries()
 
     out.push_back(make_entry(
         "image_stitch",
-        "把多张图片按网格拼成一张图集。"
-        "格子尺寸取所有帧里最大的那个,每帧保持原尺寸居中摆放,"
-        "name 必填。",
-        R"({"type":"object","properties":{"frame_ids":{"type":"array","description":"帧的索引 ID 列表,按从左到右、从上到下依次摆放","items":{"type":"string"}},"name":{"type":"string","description":"输出文件名,不带 .png,例如 hero"},"rows":{"type":"integer","description":"行数。省略则按帧数自动计算"},"cols":{"type":"integer","description":"列数。省略则按帧数自动计算"},"auto_trim":{"type":"boolean","description":"拼接前是否自动裁掉每帧四周空白,默认 true"}},"required":["frame_ids","name"]})",
+        "按帧集保存的画布、偏移和网格把帧集索引拼成一张图集。"
+        "只接受帧集索引 ID,name 必填。",
+        R"({"type":"object","properties":{"id":{"type":"string","description":"帧集索引 ID"},"name":{"type":"string","description":"输出文件名,不带 .png,例如 hero"}},"required":["id","name"]})",
         ImageTool::image_stitch));
 
     out.push_back(make_entry(
         "image_split_frames",
-        "把一张已经排成网格的精灵图拆成单帧文件。先按 alpha 把每帧的连通区域"
-        "分割出来取包围盒,再用视觉模型把属于同一帧的碎块合并,按包围盒裁掉多余空白后逐帧存成"
-        "<原图名>_01.png … _99.png。原图不动。",
+        "把一张精灵图拆帧。先按 alpha 把连通区域分割出来取包围盒,再用视觉模型把属于同一帧的"
+        "碎块合并,按包围盒裁切后存成 01.png … NN.png。"
+        "整组帧登记为一个帧集索引,初始画布取最大帧尺寸,偏移居中。"
+        "原图不动,返回帧集索引 ID。",
         R"({"type":"object","properties":{"id":{"type":"string","description":"输入图集的索引 ID"}},"required":["id"]})",
         ImageTool::image_split_frames));
+
+    out.push_back(make_entry(
+        "image_compare_frames",
+        "为帧集生成叠加预览图并让视觉模型给出纯文本对齐建议,只描述当前帧相对参考帧偏哪个方向"
+        "以及建议调整方向,不修改帧偏移。只接受帧集索引 ID。"
+        "可选 mode 选择参考帧:prev 为默认值,与前一帧比较,适合连续动作;"
+        "first 与第 1 帧比较,适合原地动画或避免链式误差累积。"
+        "requirement "
+        "必填,为本次对齐任务要求(只写对齐标准、正常动作或位移等要求,例如以角色主体为准),"
+        "会原样附在视觉模型提示词中。",
+        R"({"type":"object","properties":{"id":{"type":"string","description":"帧集索引 ID"},"mode":{"type":"string","enum":["prev","first"],"description":"比较模式,prev 为默认值."},"requirement":{"type":"string","description":"必填,本次对齐任务要求."}},"required":["id","requirement"]})",
+        ImageTool::image_compare_frames));
+
+    out.push_back(make_entry(
+        "image_adjust_frames",
+        "直接调整帧集索引中指定帧的偏移量:按 dx/dy 在当前偏移上累加,不是设置绝对偏移。"
+        "frame 为 1-based 帧号,只允许 2 到帧数(第 1 帧是基准帧,不可调整);"
+        "只修改列出的帧,不自动影响其他帧。画布会随偏移修改自动调整,不用担心帧移到画布之外。",
+        R"({"type":"object","properties":{"id":{"type":"string","description":"帧集索引 ID"},"adjustments":{"type":"array","description":"按顺序累加的帧偏移调整列表","items":{"type":"object","properties":{"frame":{"type":"integer","description":"1-based 帧序号,只允许 2..帧数"},"dx":{"type":"integer","description":"水平方向累加量,正数向右"},"dy":{"type":"integer","description":"垂直方向累加量,正数向下"}},"required":["frame","dx","dy"]}}},"required":["id","adjustments"]})",
+        ImageTool::image_adjust_frames));
 
     // ---------- 文件索引 ----------
     // 模型看不到文件系统:工作目录里有哪些图、每张是干什么的,全靠这三个工具
     out.push_back(make_entry(
         "index_list",
-        "列出工作目录里所有已索引的 png,按相对路径升序,每行: id | 相对路径 | 宽x高 | 描述。"
-        "看不到文件系统,要知道有哪些图只能靠它",
+        "列出工作目录里已索引的普通图片和帧集。"
+        "普通图片每行: id | 相对路径 | 宽x高 | 描述;"
+        "帧集每行: id | [帧集] 相对目录/ | 帧数 画布宽x高 | 描述。"
+        "帧集索引代表一组动画帧,不是普通图片,不能当普通图片使用。"
+        "看不到文件系统,要知道有哪些索引只能靠它",
         R"({"type":"object","properties":{"missing_only":{"type":"boolean","description":"true 只列还没有描述的,用来批量补描述"},"limit":{"type":"integer","description":"最多返回多少条,默认 200,上限 500"}}})",
         IndexTool::list));
 
     out.push_back(make_entry(
         "index_get",
-        "按 id 查完整描述和尺寸,一次可以查多个。描述为空说明还没问过用户",
+        "按 id 查完整描述和尺寸/帧集信息,一次可以查多个。帧集会返回画布大小、帧数、网格和每帧偏移;"
+        "描述为空说明还没问过用户",
         R"({"type":"object","properties":{"ids":{"type":"array","items":{"type":"string"},"description":"索引 ID,最多 50 个"}},"required":["ids"]})",
         IndexTool::get));
 
     out.push_back(make_entry(
         "index_set_description",
-        "写入一张或多张图的描述。描述来自用户,不要自己编",
-        R"({"type":"object","properties":{"items":{"type":"array","items":{"type":"object","properties":{"id":{"type":"string","description":"索引 ID"},"description":{"type":"string","description":"这张图是什么、干什么用的,一两句话"}},"required":["id","description"]},"description":"最多 50 条"}},"required":["items"]})",
+        "写入一张或多张图片/帧集的描述。描述来自用户,不要自己编",
+        R"({"type":"object","properties":{"items":{"type":"array","items":{"type":"object","properties":{"id":{"type":"string","description":"索引 ID"},"description":{"type":"string","description":"这张图或帧集是什么、干什么用的,一两句话"}},"required":["id","description"]},"description":"最多 50 条"}},"required":["items"]})",
         IndexTool::set_description));
 
     // ---------- 交互 ----------

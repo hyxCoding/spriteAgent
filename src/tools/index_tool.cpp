@@ -30,13 +30,25 @@ file_index::FileIndex* get_index(const ToolContext& ctx, ToolResult& e)
 }
 
 // 列表里的一行: id | 相对路径 | 64x64 | 描述
+// 帧集: id | [帧集] 相对目录/ | 8 帧 画布 64x64 | 描述
 std::string row_of(const file_index::Entry& en)
 {
     std::string out = en.id;
     out += " | ";
-    out += en.rel_path;
-    out += " | ";
-    out += std::to_string(en.width) + "x" + std::to_string(en.height);
+    if (en.is_frame_set)
+    {
+        out += "[帧集] ";
+        out += en.rel_path;
+        out += " | ";
+        out += std::to_string(en.frame_count) + " 帧 画布 " + std::to_string(en.width) + "x"
+               + std::to_string(en.height);
+    }
+    else
+    {
+        out += en.rel_path;
+        out += " | ";
+        out += std::to_string(en.width) + "x" + std::to_string(en.height);
+    }
     out += " | ";
     out +=
         en.description.empty() ? std::string("(无描述)") : encoding::clip_utf8(en.description, 30);
@@ -98,9 +110,9 @@ ToolResult IndexTool::list(const std::string& argument, const ToolContext& ctx)
         return tool_fail(page.detail);
 
     if (page.value.total == 0)
-        return tool_ok("工作目录里还没有 png");
+        return tool_ok("工作目录里还没有图片或帧集");
 
-    std::string out = "共 " + std::to_string(page.value.total) + " 个 png,其中 "
+    std::string out = "共 " + std::to_string(page.value.total) + " 个索引,其中 "
                       + std::to_string(page.value.missing) + " 个没有描述";
     if (missing_only)
         out += "(只列没有描述的)";
@@ -147,8 +159,25 @@ ToolResult IndexTool::get(const std::string& argument, const ToolContext& ctx)
     for (const file_index::Entry& en : found.value)
     {
         out += en.id + "\n";
-        out += "  文件: " + en.rel_path + "\n";
-        out += "  尺寸: " + std::to_string(en.width) + "x" + std::to_string(en.height) + "\n";
+        if (en.is_frame_set)
+        {
+            out += "  帧集: " + en.rel_path + "\n";
+            out += "  画布: " + std::to_string(en.width) + "x" + std::to_string(en.height) + "\n";
+            out += "  帧数: " + std::to_string(en.frame_count) + "\n";
+            out +=
+                "  网格: " + std::to_string(en.rows) + " 行 x " + std::to_string(en.cols) + " 列\n";
+            out += "  偏移:\n";
+            for (std::size_t i = 0; i < en.offsets.size(); ++i)
+            {
+                out += "    " + std::to_string(i + 1) + ": (" + std::to_string(en.offsets[i].first)
+                       + ", " + std::to_string(en.offsets[i].second) + ")\n";
+            }
+        }
+        else
+        {
+            out += "  文件: " + en.rel_path + "\n";
+            out += "  尺寸: " + std::to_string(en.width) + "x" + std::to_string(en.height) + "\n";
+        }
         out += "  描述: "
                + (en.description.empty() ? std::string("(空,需要问用户)") : en.description) + "\n";
     }

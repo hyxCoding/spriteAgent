@@ -32,6 +32,9 @@ class Image
     static bool
     save(int w, int h, int channels, const unsigned char* data, const std::string& path);
 
+    // 用现成的 RGBA 像素构造图片,内部拷贝一份;参数不合法时返回空图
+    static Image from_rgba(int w, int h, const unsigned char* data);
+
     // 只读文件头的 24 字节拿宽高,不解码像素。
     // 文件短于一个完整的 IHDR、签名不对、或尺寸超上限时返回 false
     static bool read_size(const std::string& path, int& w, int& h);

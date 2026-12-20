@@ -52,11 +52,12 @@
     },
 
     {
-      "name": "cli-msvc-nmake",
+      "name": "cli-msvc-ninja",
       "hidden": true,
-      "description": "VSCode 的 NMake + 指定 cl.exe。单配置生成器，运行时 DLL 和 exe 在同一目录。",
-      "generator": "NMake Makefiles",
+      "description": "VSCode 的 Ninja + 指定 cl.exe。单配置生成器，运行时 DLL 和 exe 在同一目录。",
+      "generator": "Ninja",
       "cacheVariables": {
+        "CMAKE_MAKE_PROGRAM": "D:/Qt/Tools/Ninja/ninja.exe",
         "CMAKE_C_COMPILER": "C:/Program Files (x86)/Microsoft Visual Studio/18/BuildTools/VC/Tools/MSVC/14.51.36231/bin/Hostx64/x64/cl.exe",
         "CMAKE_CXX_COMPILER": "C:/Program Files (x86)/Microsoft Visual Studio/18/BuildTools/VC/Tools/MSVC/14.51.36231/bin/Hostx64/x64/cl.exe",
         "SPRITEAGENT_FRONTEND": "cli"
@@ -66,7 +67,7 @@
       "name": "cli-debug",
       "displayName": "CLI / Debug",
       "description": "命令行版 Debug。VSCode 固定用这个预设：缓存落在 build/cli/debug。",
-      "inherits": "cli-msvc-nmake",
+      "inherits": "cli-msvc-ninja",
       "binaryDir": "${sourceDir}/build/cli/debug",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Debug",
@@ -78,7 +79,7 @@
       "name": "cli-release",
       "displayName": "CLI / Release",
       "description": "命令行版 Release，不带测试和示例。缓存落在 build/cli/release。",
-      "inherits": "cli-msvc-nmake",
+      "inherits": "cli-msvc-ninja",
       "binaryDir": "${sourceDir}/build/cli/release",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release",
