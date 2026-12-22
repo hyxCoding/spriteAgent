@@ -22,6 +22,7 @@
 #include "llm_client.hpp"
 #include "mcp/mcp_registry.hpp"
 #include "prompts.hpp"
+#include "term.hpp"
 #include "tools/tool_context.hpp"
 
 namespace
@@ -77,25 +78,26 @@ struct RunningScope
 // 这里只负责显示和读一行。回车 / EOF 返回空串,工具会当成"用户没答"
 std::string ask_user(const AskRequest& req)
 {
-    std::cout << "\n[询问] " << req.question << "\n";
+    std::cout << "\n" << cli::term::yellow("[询问] ") << req.question << "\n";
     for (std::size_t i = 0; i < req.options.size(); ++i)
     {
         std::cout << "  " << i + 1 << ") " << req.options[i] << "\n";
     }
 
-    std::cout << "回答: " << std::flush;
+    std::cout << cli::term::bold("回答: ") << std::flush;
     std::string line;
     if (!encoding::read_line(line))
         return {};
     return line;
 }
 
-// 阶段总结:上下各一条线把正文框住,多行正文才看得出边界
+// 阶段总结:上下两条暗线把正文框住,多行正文才看得出边界
 void show_summary(const std::string& body)
 {
-    std::cout << "\n--- 阶段总结 " << std::string(28, '-') << "\n"
+    std::cout << "\n"
+              << cli::term::dim("--- 阶段总结 " + std::string(28, '-')) << "\n"
               << body << "\n"
-              << std::string(41, '-') << "\n";
+              << cli::term::dim(std::string(41, '-')) << "\n";
 }
 
 }  // namespace
@@ -103,11 +105,13 @@ void show_summary(const std::string& body)
 int main()
 {
     encoding::setup_console();  // 控制台输入/输出代码页统一成 UTF-8
+    cli::term::init();          // 开启控制台 ANSI 颜色支持
 
     // 核心层的诊断统一走 sink。这里接到 stderr,和改造前逐条 std::cerr 的输出一致:
     // 消息自带 [标签],sink 只负责补换行
     logging::set_sink([](logging::Level, const std::string& msg) { std::cerr << msg << "\n"; });
 
+    std::cout << "[版本] v0.1.0-alpha.1\n";
     // ---- 配置:读文件和顶层切分在 config 模块,核心层只收 set ----
     const config::ConfigPaths paths;
     config::ConfigReport report;
@@ -125,11 +129,11 @@ int main()
     }
 
     for (const auto& w : report.warnings)
-        std::cout << "[配置] " << w << "\n";
+        std::cout << cli::term::yellow("[配置] ") << w << "\n";
 
     if (!report.ok)
     {
-        std::cerr << "配置错误: " << report.error << "\n";
+        std::cerr << cli::term::red("配置错误: ") << report.error << "\n";
         return 1;
     }
 
@@ -145,7 +149,7 @@ int main()
     db::HistoryDb history;
     std::int64_t session = 0;  // 0 = 还没有会话,第一轮提交时创建
     if (auto r = history.open("agent.db"); !r)
-        std::cerr << "[数据库] 打开失败,本次不落库: " << r.detail << "\n";
+        std::cerr << cli::term::red("[数据库] ") << "打开失败,本次不落库: " << r.detail << "\n";
 
     // 命令层要改会话,所以把库和当前 id 一起交出去(Env 里都是引用)
     Command::Env env{agent, history, session};
@@ -159,16 +163,15 @@ int main()
         {
             if (s.enabled)
             {
-                std::cout << "正在加载 " << s.name;
+                std::cout << "正在加载 " << s.name << std::flush;
                 if (registry.load(s.name))
                 {
                     ++ok;
-                    std::cout << "-> 加载成功\n";
+                    std::cout << " -> " << cli::term::green("加载成功") << "\n";
                 }
-
                 else
                 {
-                    std::cout << "-> 加载失败\n";
+                    std::cout << " -> " << cli::term::red("加载失败") << "\n";
                 }
             }
         }
@@ -199,20 +202,20 @@ int main()
 
             if (!reasoning_open)
             {
-                std::cout << "[思考]" << std::flush;
+                std::cout << "\n" << cli::term::gray("[思考]") << "\n" << std::flush;
                 reasoning_open = true;
             }
-            std::cout << ready << std::flush;  // 不 flush 的话重定向时完全不实时
-            pending.erase(0, ready.size());    // 剩下的半截留到下一段
+            std::cout << cli::term::gray(ready) << std::flush;  // 不 flush 的话重定向时完全不实时
+            pending.erase(0, ready.size());                     // 剩下的半截留到下一段
         });
 
     // 模型名只显示最后一段;每轮现取,切换后自动生效
     auto current_name = [&agent]() -> std::string
     { return str::after_last_slash(agent.current_client().config.model); };
 
-    std::cout << "下面由 " << current_name() << " 为你解决问题\n";
-
-    std::cout << "你: ";
+    std::cout << "\n下面由 " << cli::term::bold(current_name()) << " 为你解决问题\n";
+    const auto prompt = []() { std::cout << cli::term::cyan("你: ") << std::flush; };
+    prompt();
     std::string input;
 
     // read_line 内部处理编码:控制台走 ReadConsoleW 直接拿 UTF-16(不经代码页),
@@ -221,6 +224,7 @@ int main()
     {
         if (input.empty())
         {
+            prompt();
             continue;
         }
 
@@ -233,11 +237,11 @@ int main()
             }
             if (cmd == Command::Result::Handled)
             {
-                std::cout << "你: ";
+                prompt();
                 continue;
             }
 
-            std::cout << current_name() << ":\n";
+            std::cout << "\n" << cli::term::bold(current_name()) << ":\n";
 
             // 每轮重置
             pending.clear();
@@ -255,7 +259,7 @@ int main()
                 // 思考过程结束,补换行;残留的半截也吐出去
                 if (!pending.empty())
                 {
-                    std::cout << pending;
+                    std::cout << cli::term::gray(pending);
                     pending.clear();
                 }
                 std::cout << "\n";
@@ -264,7 +268,7 @@ int main()
 
             if (!reply.empty())
             {
-                std::cout << "[结论]" << reply << "\n";
+                std::cout << "\n" << cli::term::bold("[结论]") << "\n" << reply << "\n";
             }
 
             // 只有正常收敛的一轮才提交;失败就回滚,库和上下文始终一致
@@ -294,9 +298,10 @@ int main()
         catch (const std::exception& e)
         {
             // 兜底:编码之外的任何意外都别让进程 abort,打印出来继续下一轮
-            std::cout << "[错误] " << e.what() << "\n";
+            std::cout << cli::term::red("[错误] ") << e.what() << "\n";
         }
-        std::cout << "====================================================\n你: ";
+        std::cout << "\n" << cli::term::dim(std::string(40, '-')) << "\n";
+        prompt();
     }
 
     return 0;

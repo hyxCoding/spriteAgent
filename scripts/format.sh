@@ -4,7 +4,7 @@
 # 用 clang-format 格式化项目里所有 .cpp / .hpp
 #
 # 用法:
-#   ./scripts/format.sh                  格式化 src include cli tests examples
+#   ./scripts/format.sh                  格式化 src include cli tests
 #   ./scripts/format.sh src tests        只格式化指定目录
 #   ./scripts/format.sh -c               只检查不改文件(CI / pre-commit 用)
 #   CLANG_FORMAT=/path/to/clang-format ./scripts/format.sh
@@ -35,7 +35,7 @@ for arg in "$@"; do
             echo "用法: ./scripts/format.sh [-c] [目录...]"
             echo "  -c, --check    只检查不改文件,有不合规的返回 1"
             echo "  CLANG_FORMAT   指定 clang-format 路径(默认从 PATH 找)"
-            echo "  目录...        只格式化这些目录,默认 src include cli tests examples"
+            echo "  目录...        只格式化这些目录,默认 src include cli tests"
             exit 0
             ;;
         -*)
@@ -46,7 +46,7 @@ for arg in "$@"; do
     esac
 done
 if [[ ${#DIRS[@]} -eq 0 ]]; then
-    DIRS=(src include cli tests examples)
+    DIRS=(src include cli tests)
 fi
 
 # ---- clang-format 位置 ----

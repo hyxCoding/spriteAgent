@@ -65,7 +65,7 @@ WarningsAsErrors: ''
 #
 # 现在用 [/\\] 同时吃两种分隔符，.* 允许任意前缀，靠"目录段必须是这几个之一"
 # 来放行。
-HeaderFilterRegex: '.*[/\\](src|include|tests|examples)[/\\].*'
+HeaderFilterRegex: '.*[/\\](src|include|tests)[/\\].*'
 
 # 再兜一层：third_party 下的 googletest 路径里带 include/，光靠上面那条白名单
 # 会被误放行。这里显式排掉 third_party 和 build。

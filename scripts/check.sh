@@ -4,7 +4,7 @@
 # 对项目全部源文件和头文件跑 clang-tidy 静态检查
 #
 # 用法:
-#   ./scripts/check.sh                    检查 src/ include/ cli/ tests/ examples/
+#   ./scripts/check.sh                    检查 src/ include/ cli/ tests/
 #   ./scripts/check.sh src include        只检查指定目录
 #   ./scripts/check.sh -q                 只输出统计,不打印每条警告
 #   ./scripts/check.sh -f                 自动修复低风险问题(会改源码)
@@ -38,7 +38,7 @@ for arg in "$@"; do
             echo "  -f, --fix      自动修复低风险问题(串行执行,会改源码)"
             echo "  JOBS=N         并行度,默认 4(fix 模式强制 1)"
             echo "  BUILD_DIR=...  编译数据库目录,默认 build/cli/debug"
-            echo "  目录...        只检查这些目录,默认 src include cli tests examples"
+            echo "  目录...        只检查这些目录,默认 src include cli tests"
             exit 0
             ;;
         -*)
@@ -49,7 +49,7 @@ for arg in "$@"; do
     esac
 done
 if [[ ${#DIRS[@]} -eq 0 ]]; then
-    DIRS=(src include cli tests examples)
+    DIRS=(src include cli tests)
 fi
 
 # ---- 低风险自动修复的检查项 ----

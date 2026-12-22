@@ -545,7 +545,7 @@ TEST(ToolsSchemaTest, CancelledContextBlocksEveryTool)
 // ===========================================================================
 // 4. Image:像素运算全生命周期
 //
-// 造图 -> 读回 -> 裁剪 -> 缩放 -> 裁边 -> 只认 png -> 中文路径 -> 删,
+// 造图 -> 读回 -> 裁剪 -> 缩放 -> 只认 png -> 中文路径 -> 删,
 // 全部串在一个测试里,共用同一份临时文件。
 // ===========================================================================
 
@@ -605,24 +605,7 @@ TEST(ImageTest, PixelOperationsLifecycle)
         EXPECT_EQ(px(p, 3, 3, 0), 255);  // 右下角也在内容区
     }
 
-    // ---- 5) trim 按 alpha 裁到包围盒 ----
-    {
-        Image t = img;
-        ASSERT_TRUE(t.trim());
-        EXPECT_EQ(t.width(), 4) << "trim 应该裁到 (2,2)-(5,5)";
-        EXPECT_EQ(t.height(), 4);
-    }
-
-    // ---- 6) 全透明图 trim 失败 ----
-    const std::string clear_path = dir.file("clear.png");
-    ASSERT_TRUE(make_solid(clear_path, 4, 4, 4, 0, 0, 0, 0));
-    {
-        Image c(clear_path);
-        ASSERT_FALSE(c.empty());
-        EXPECT_FALSE(c.trim());
-    }
-
-    // ---- 7) resize / scale ----
+    // ---- 5) resize / scale ----
     {
         Image c(src);
         ASSERT_TRUE(c.resize(16, 16));
@@ -640,7 +623,7 @@ TEST(ImageTest, PixelOperationsLifecycle)
         EXPECT_FALSE(s.scale(-1.0f, 1.0f));
     }
 
-    // ---- 8) 内容不是 png 的 .png 文件解不出来 ----
+    // ---- 6) 内容不是 png 的 .png 文件解不出来 ----
     {
         const std::string fake = dir.file("fake.png");
         // JPEG 文件头,但名字是 .png。扩展名过了,解码这关过不去
@@ -654,7 +637,7 @@ TEST(ImageTest, PixelOperationsLifecycle)
         EXPECT_TRUE(back.empty());
     }
 
-    // ---- 9) 中文路径读写 ----
+    // ---- 7) 中文路径读写 ----
     const std::string cn_path = dir.file("中文图.png");
     {
         Image c(src);
@@ -664,12 +647,11 @@ TEST(ImageTest, PixelOperationsLifecycle)
         EXPECT_EQ(back.width(), 8);
     }
 
-    // ---- 10) 空图的各种操作 ----
+    // ---- 8) 空图的各种操作 ----
     {
         Image none(dir.file("no_such.png"));
         EXPECT_TRUE(none.empty());
         EXPECT_FALSE(none.save(dir.file("x.png")));
-        EXPECT_FALSE(none.trim());
         EXPECT_FALSE(none.resize(2, 2));
         EXPECT_FALSE(none.crop(0, 0, 1, 1));
     }
@@ -744,7 +726,7 @@ TEST(SpriteStitchTest, OffsetPlacement)
 }
 
 // ===========================================================================
-// 5.1 帧集偏移拼贴与相邻帧叠加精灵图
+// 5.1 帧集偏移拼贴与相邻帧叠加预览
 // ===========================================================================
 
 TEST(SpriteOffsetTest, StitchAndOverlay)
@@ -780,7 +762,9 @@ TEST(SpriteOffsetTest, StitchAndOverlay)
 
     // N=2 只生成 1 格叠加图;1x2 网格的第 2 格也是深灰背景
     Image overlay;
-    ASSERT_TRUE(sprite::make_align_preview(frames, offsets, 4, 4, 1, 2, false, overlay));
+    std::string hint;
+    ASSERT_TRUE(sprite::make_align_preview(frames, offsets, 4, 4, 1, 2, false, hint, overlay));
+    EXPECT_EQ(hint, "帧 1 与帧 2: 重叠占帧 1 25%, 占帧 2 25%");
     EXPECT_EQ(overlay.width(), 8);
     EXPECT_EQ(overlay.height(), 4);
 
@@ -829,7 +813,12 @@ TEST(SpriteOffsetTest, FirstFrameOverlay)
 
     // 1x2 网格,每格 4x4:第 2 格在 x=4..7
     Image adjacent;
-    ASSERT_TRUE(sprite::make_align_preview(frames, offsets, 4, 4, 1, 2, false, adjacent));
+    std::string hint_adjacent;
+    ASSERT_TRUE(
+        sprite::make_align_preview(frames, offsets, 4, 4, 1, 2, false, hint_adjacent, adjacent));
+    EXPECT_EQ(hint_adjacent,
+              "帧 1 与帧 2: 重叠占帧 1 0%, 占帧 2 0%"
+              "帧 2 与帧 3: 重叠占帧 2 0%, 占帧 3 0%");
     EXPECT_EQ(at(adjacent, 5, 0, 0), 255);  // 相邻模式:帧 2(洋红)在 (1,0)
     EXPECT_EQ(at(adjacent, 5, 0, 1), 0);
     EXPECT_EQ(at(adjacent, 5, 0, 2), 255);
@@ -837,7 +826,11 @@ TEST(SpriteOffsetTest, FirstFrameOverlay)
     EXPECT_EQ(at(adjacent, 7, 0, 1), 255);  // 帧 3(绿)在 (3,0)
 
     Image first;
-    ASSERT_TRUE(sprite::make_align_preview(frames, offsets, 4, 4, 1, 2, true, first));
+    std::string hint_first;
+    ASSERT_TRUE(sprite::make_align_preview(frames, offsets, 4, 4, 1, 2, true, hint_first, first));
+    EXPECT_EQ(hint_first,
+              "帧 1 与帧 2: 重叠占帧 1 0%, 占帧 2 0%"
+              "帧 1 与帧 3: 重叠占帧 1 0%, 占帧 3 0%");
     EXPECT_EQ(at(first, 4, 0, 0), 255);  // 首帧模式:帧 1(洋红)在 (0,0)
     EXPECT_EQ(at(first, 4, 0, 1), 0);
     EXPECT_EQ(at(first, 4, 0, 2), 255);
@@ -869,6 +862,79 @@ TEST(SpriteOffsetTest, BoundsPreview)
     EXPECT_EQ(at(4, 2, 0), 220);  // 框外红线
     EXPECT_EQ(at(4, 2, 1), 30);
     EXPECT_EQ(at(4, 2, 2), 30);
+}
+
+TEST(ImageToolBoundsTest, CheckBounds)
+{
+    TempDir dir;
+
+    const auto make_image =
+        [&](const std::string& name, int w, int h, const std::vector<Rect>& boxes) -> bool
+    {
+        std::vector<unsigned char> px(static_cast<std::size_t>(w) * static_cast<std::size_t>(h) * 4,
+                                      0);
+        for (const Rect& r : boxes)
+        {
+            for (int y = r.y; y < r.y + r.h; ++y)
+            {
+                for (int x = r.x; x < r.x + r.w; ++x)
+                {
+                    const std::size_t i = (static_cast<std::size_t>(y) * static_cast<std::size_t>(w)
+                                           + static_cast<std::size_t>(x))
+                                          * 4;
+                    px[i] = 255;
+                    px[i + 3] = 255;
+                }
+            }
+        }
+        return Image::save(w, h, 4, px.data(), dir.file(name));
+    };
+
+    ASSERT_TRUE(make_image("normal.png", 10, 4, {{0, 0, 4, 4}, {5, 0, 4, 4}}));
+    ASSERT_TRUE(make_image("padded.png", 20, 10, {{0, 0, 4, 4}, {10, 0, 4, 4}}));
+    ASSERT_TRUE(make_image("tiny.png", 40, 20, {{0, 0, 15, 7}, {25, 0, 2, 5}}));
+    std::vector<Rect> dots = {{0, 0, 20, 20}};
+    for (int i = 0; i < 16; ++i)
+        dots.push_back({30 + i * 3, 30, 1, 1});
+    ASSERT_TRUE(make_image("dots.png", 100, 100, dots));
+
+    file_index::FileIndex index;
+    ASSERT_TRUE(index.open(dir.root()));
+    ASSERT_TRUE(index.scan());
+    auto page = index.list(false, 10);
+    ASSERT_TRUE(page);
+    const auto id_of = [&](const std::string& rel)
+    {
+        for (const auto& en : page.value.items)
+        {
+            if (en.rel_path == rel)
+                return en.id;
+        }
+        return std::string();
+    };
+
+    ToolContext ctx;
+    ctx.index = &index;
+
+    auto normal = ImageTool::image_check_bounds(json{{"id", id_of("normal.png")}}.dump(), ctx);
+    ASSERT_TRUE(normal) << normal.detail;
+    EXPECT_NE(normal.value.find("包围盒数量: 2"), std::string::npos) << normal.value;
+    EXPECT_NE(normal.value.find("无需视觉模型合并"), std::string::npos) << normal.value;
+
+    auto padded = ImageTool::image_check_bounds(json{{"id", id_of("padded.png")}}.dump(), ctx);
+    ASSERT_TRUE(padded) << padded.detail;
+    EXPECT_NE(padded.value.find("无需视觉模型合并"), std::string::npos) << padded.value;
+
+    auto tiny = ImageTool::image_check_bounds(json{{"id", id_of("tiny.png")}}.dump(), ctx);
+    ASSERT_TRUE(tiny) << tiny.detail;
+    EXPECT_NE(tiny.value.find("尺寸范围: 2x5 ~ 15x7"), std::string::npos) << tiny.value;
+    EXPECT_NE(tiny.value.find("需要视觉模型合并"), std::string::npos) << tiny.value;
+
+    auto extreme = ImageTool::image_check_bounds(json{{"id", id_of("dots.png")}}.dump(), ctx);
+    ASSERT_TRUE(extreme) << extreme.detail;
+    EXPECT_NE(extreme.value.find("包围盒数量: 17"), std::string::npos) << extreme.value;
+    EXPECT_NE(extreme.value.find("空白过多,疑似粒子特效"), std::string::npos) << extreme.value;
+    EXPECT_NE(extreme.value.find("无法对该图执行拆帧操作"), std::string::npos) << extreme.value;
 }
 
 // ===========================================================================
@@ -916,14 +982,14 @@ TEST(ImageToolArgsTest, Validation)
     // ---- 公共:JSON 与 id ----
     EXPECT_FALSE(ImageTool::image_resize("not json", ctx));
     EXPECT_TRUE(has_text(ImageTool::image_resize(R"({"w":4})", ctx), "缺少非空的字符串参数 id"));
-    EXPECT_TRUE(
-        has_text(ImageTool::image_trim(json{{"id", "nope_00000000"}}.dump(), ctx), "找不到索引"));
+    EXPECT_TRUE(has_text(ImageTool::image_check_bounds(json{{"id", "nope_00000000"}}.dump(), ctx),
+                         "找不到索引"));
 
     // 索引没启用时,任何图片工具都直接报错,不会退化成"按路径读"
     {
         ToolContext empty;
-        EXPECT_TRUE(
-            has_text(ImageTool::image_trim(json{{"id", img_id}}.dump(), empty), "索引未启用"));
+        EXPECT_TRUE(has_text(ImageTool::image_check_bounds(json{{"id", img_id}}.dump(), empty),
+                             "索引未启用"));
     }
 
     // ---- image_resize ----
@@ -967,14 +1033,6 @@ TEST(ImageToolArgsTest, Validation)
         EXPECT_NE(pct.find("16x16 -> 8x8"), std::string::npos) << pct;
     }
 
-    // ---- image_trim ----
-    {
-        // 全不透明的图:没有空白可裁,但应该成功并说明尺寸未变
-        const std::string r = text_of(ImageTool::image_trim(json{{"id", img_id}}.dump(), ctx));
-        EXPECT_TRUE(starts_with(r, "已裁边")) << r;
-        EXPECT_NE(r.find("尺寸未变"), std::string::npos) << r;
-    }
-
     // ---- image_stitch ----
     {
         // name 必填
@@ -997,6 +1055,14 @@ TEST(ImageToolArgsTest, Validation)
             has_text(ImageTool::image_stitch(json{{"name", "out"}, {"id", img_id}}.dump(), ctx),
                      "找不到帧集索引"));
     }
+
+    // ---- image_check_bounds / image_split_frames ----
+    EXPECT_FALSE(ImageTool::image_check_bounds(R"({"id":"nope_00000000"})", ctx));
+    EXPECT_TRUE(has_text(ImageTool::image_split_frames(json{{"id", img_id}}.dump(), ctx),
+                         "缺少布尔参数 use_vision"));
+    EXPECT_TRUE(has_text(
+        ImageTool::image_split_frames(json{{"id", img_id}, {"use_vision", "yes"}}.dump(), ctx),
+        "缺少布尔参数 use_vision"));
 }
 
 TEST(ImageToolFrameSetTest, SplitAdjustAndStitch)
@@ -1039,9 +1105,11 @@ TEST(ImageToolFrameSetTest, SplitAdjustAndStitch)
     ToolContext ctx;
     ctx.index = &index;
 
-    auto split = ImageTool::image_split_frames(json{{"id", src_id}}.dump(), ctx);
+    auto split =
+        ImageTool::image_split_frames(json{{"id", src_id}, {"use_vision", false}}.dump(), ctx);
     ASSERT_TRUE(split) << split.detail;
     EXPECT_NE(split.value.find("帧集索引:"), std::string::npos) << split.value;
+    EXPECT_EQ(split.value.find("视觉模型"), std::string::npos) << split.value;
 
     auto after = index.list(false, 10);
     ASSERT_TRUE(after);
@@ -1111,7 +1179,7 @@ TEST(ImageToolFrameSetTest, SplitAdjustAndStitch)
         EXPECT_EQ(px(p, 7, 0, 3), 0);
     }
 
-    // 单帧帧集对齐直接成功,不调用视觉模型
+    // 单帧帧集直接返回无需对齐
     ASSERT_TRUE(make_solid(dir.file("single_source.png"), 2, 2, 4, 10, 20, 30, 255));
     ASSERT_TRUE(index.scan());
     auto all = index.list(false, 20);
@@ -1133,41 +1201,35 @@ TEST(ImageToolFrameSetTest, SplitAdjustAndStitch)
     ASSERT_TRUE(single_set) << single_set.detail;
 
     auto one = ImageTool::image_compare_frames(
-        json{{"id", single_set.value}, {"requirement", "检查主体是否对齐"}}.dump(), ctx);
+        json{{"id", single_set.value}, {"mode", "prev"}}.dump(), ctx);
     ASSERT_TRUE(one) << one.detail;
     EXPECT_NE(one.value.find("无需对齐"), std::string::npos);
 
-    // requirement 必填非空
-    auto no_req = ImageTool::image_compare_frames(json{{"id", set_id}}.dump(), ctx);
-    EXPECT_FALSE(no_req);
-    EXPECT_NE(text_of(no_req).find("requirement"), std::string::npos);
+    // mode 必填,且只接受 prev / first
+    auto no_mode = ImageTool::image_compare_frames(json{{"id", set_id}}.dump(), ctx);
+    EXPECT_FALSE(no_mode);
+    EXPECT_NE(text_of(no_mode).find("缺少字符串参数 mode"), std::string::npos);
 
-    auto empty_req =
-        ImageTool::image_compare_frames(json{{"id", set_id}, {"requirement", ""}}.dump(), ctx);
-    EXPECT_FALSE(empty_req);
-    EXPECT_NE(text_of(empty_req).find("requirement 为空"), std::string::npos);
-
-    // mode 非法时直接报错;first 合法,但仍需视觉模型
-    auto bad_mode = ImageTool::image_compare_frames(
-        json{{"id", set_id}, {"requirement", "检查主体是否对齐"}, {"mode", "all"}}.dump(), ctx);
+    auto bad_mode =
+        ImageTool::image_compare_frames(json{{"id", set_id}, {"mode", "all"}}.dump(), ctx);
     EXPECT_FALSE(bad_mode);
     EXPECT_NE(text_of(bad_mode).find("prev 或 first"), std::string::npos);
 
-    auto bad_mode_type = ImageTool::image_compare_frames(
-        json{{"id", set_id}, {"requirement", "检查主体是否对齐"}, {"mode", 1}}.dump(), ctx);
+    auto bad_mode_type =
+        ImageTool::image_compare_frames(json{{"id", set_id}, {"mode", 1}}.dump(), ctx);
     EXPECT_FALSE(bad_mode_type);
     EXPECT_NE(text_of(bad_mode_type).find("必须是字符串"), std::string::npos);
 
-    auto first_no_vision = ImageTool::image_compare_frames(
-        json{{"id", set_id}, {"requirement", "检查主体是否对齐"}, {"mode", "first"}}.dump(), ctx);
-    EXPECT_FALSE(first_no_vision);
-    EXPECT_NE(text_of(first_no_vision).find("视觉模型"), std::string::npos);
+    // 两帧无重叠,prev / first 都直接返回重叠比例,不修改偏移
+    const std::string zero_overlap = "帧 1 与帧 2: 重叠占帧 1 0%, 占帧 2 0%";
+    auto first =
+        ImageTool::image_compare_frames(json{{"id", set_id}, {"mode", "first"}}.dump(), ctx);
+    ASSERT_TRUE(first) << first.detail;
+    EXPECT_NE(first.value.find(zero_overlap), std::string::npos) << first.value;
 
-    // 多帧帧集未配置视觉模型时对齐失败,不修改偏移
-    auto no_vision = ImageTool::image_compare_frames(
-        json{{"id", set_id}, {"requirement", "检查主体是否对齐"}}.dump(), ctx);
-    EXPECT_FALSE(no_vision);
-    EXPECT_NE(text_of(no_vision).find("视觉模型"), std::string::npos);
+    auto prev = ImageTool::image_compare_frames(json{{"id", set_id}, {"mode", "prev"}}.dump(), ctx);
+    ASSERT_TRUE(prev) << prev.detail;
+    EXPECT_NE(prev.value.find(zero_overlap), std::string::npos) << prev.value;
 }
 
 // ===========================================================================

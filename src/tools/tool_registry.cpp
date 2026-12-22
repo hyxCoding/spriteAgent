@@ -71,12 +71,6 @@ std::vector<std::shared_ptr<const ToolEntry>> make_builtin_entries()
         ImageTool::image_resize));
 
     out.push_back(make_entry(
-        "image_trim",
-        "按 alpha 裁掉四周的透明空白,只保留实际内容的外接矩形，直接改写原图。",
-        R"({"type":"object","properties":{"id":{"type":"string","description":"图片索引 ID,原地修改"}},"required":["id"]})",
-        ImageTool::image_trim));
-
-    out.push_back(make_entry(
         "image_stitch",
         "按帧集保存的画布、偏移和网格把帧集索引拼成一张图集。"
         "只接受帧集索引 ID,name 必填。",
@@ -84,24 +78,32 @@ std::vector<std::shared_ptr<const ToolEntry>> make_builtin_entries()
         ImageTool::image_stitch));
 
     out.push_back(make_entry(
+        "image_check_bounds",
+        "检查一张已索引图片的 alpha 连通包围盒情况:返回包围盒数量、尺寸范围,并给出结论:"
+        "包围盒正常一般无需视觉模型合并、尺寸差异过大需要视觉模型合并,"
+        "或没有不透明像素/包围盒过多/空白过多,无法对该图执行拆帧操作。"
+        "结论仅是粗略建议,不一定准确;结论为无法处理时不要自行放弃,应先询问用户,"
+        "用户可无视建议要求继续拆帧。不修改图片,不调用视觉模型。",
+        R"({"type":"object","properties":{"id":{"type":"string","description":"图片索引 ID"}},"required":["id"]})",
+        ImageTool::image_check_bounds));
+
+    out.push_back(make_entry(
         "image_split_frames",
-        "把一张精灵图拆帧。先按 alpha 把连通区域分割出来取包围盒,再用视觉模型把属于同一帧的"
-        "碎块合并,按包围盒裁切后存成 01.png … NN.png。"
+        "把一张精灵表拆帧。先按 alpha 把连通区域分割出来取包围盒;"
+        "use_vision=true 时再调用视觉模型把属于同一帧的碎块合并,"
+        "false 直接按连通区域裁切。按包围盒裁切后存成 01.png … NN.png,"
         "整组帧登记为一个帧集索引,初始画布取最大帧尺寸,偏移居中。"
         "原图不动,返回帧集索引 ID。",
-        R"({"type":"object","properties":{"id":{"type":"string","description":"输入图集的索引 ID"}},"required":["id"]})",
+        R"({"type":"object","properties":{"id":{"type":"string","description":"输入图集的索引 ID"},"use_vision":{"type":"boolean","description":"是否调用视觉模型合并包围盒,必填"}},"required":["id","use_vision"]})",
         ImageTool::image_split_frames));
 
     out.push_back(make_entry(
         "image_compare_frames",
-        "为帧集生成叠加预览图并让视觉模型给出纯文本对齐建议,只描述当前帧相对参考帧偏哪个方向"
-        "以及建议调整方向,不修改帧偏移。只接受帧集索引 ID。"
-        "可选 mode 选择参考帧:prev 为默认值,与前一帧比较,适合连续动作;"
-        "first 与第 1 帧比较,适合原地动画或避免链式误差累积。"
-        "requirement "
-        "必填,为本次对齐任务要求(只写对齐标准、正常动作或位移等要求,例如以角色主体为准),"
-        "会原样附在视觉模型提示词中。",
-        R"({"type":"object","properties":{"id":{"type":"string","description":"帧集索引 ID"},"mode":{"type":"string","enum":["prev","first"],"description":"比较模式,prev 为默认值."},"requirement":{"type":"string","description":"必填,本次对齐任务要求."}},"required":["id","requirement"]})",
+        "比较帧集各帧的重叠情况,返回每对帧的重叠部分占各自帧不透明像素的整数百分比,"
+        "不修改帧偏移。只接受帧集索引 ID。"
+        "mode 必填,选择参考帧:prev 与前一帧比较,适合连续动作;"
+        "first 与第 1 帧比较,适合原地动画或避免链式误差累积。",
+        R"({"type":"object","properties":{"id":{"type":"string","description":"帧集索引 ID"},"mode":{"type":"string","enum":["prev","first"],"description":"比较模式,必填."}},"required":["id","mode"]})",
         ImageTool::image_compare_frames));
 
     out.push_back(make_entry(
@@ -158,17 +160,6 @@ std::vector<std::shared_ptr<const ToolEntry>> make_builtin_entries()
     return out;
 }
 
-bool exists_in(const std::vector<std::shared_ptr<const ToolEntry>>& entries,
-               const std::string& name)
-{
-    for (const auto& e : entries)
-    {
-        if (e->name == name)
-            return true;
-    }
-    return false;
-}
-
 }  // namespace
 
 ToolRegistry& ToolRegistry::instance()
@@ -183,42 +174,5 @@ ToolRegistry::ToolRegistry() : m_entries(make_builtin_entries())
 
 std::vector<std::shared_ptr<const ToolEntry>> ToolRegistry::available() const
 {
-    std::vector<std::shared_ptr<const ToolEntry>> out;
-    out.reserve(m_entries.size());
-
-    for (const auto& e : m_entries)
-    {
-        if (m_disabled.count(e->name) == 0)
-            out.push_back(e);
-    }
-    return out;
-}
-
-bool ToolRegistry::enable(const std::string& name)
-{
-    if (!exists_in(m_entries, name))
-        return false;
-
-    m_disabled.erase(name);
-    return true;
-}
-
-bool ToolRegistry::disable(const std::string& name)
-{
-    // 名字拼错就别记了,否则会留下一条永远不生效的禁用
-    if (!exists_in(m_entries, name))
-        return false;
-
-    m_disabled.insert(name);
-    return true;
-}
-
-std::vector<ToolRegistry::Info> ToolRegistry::list() const
-{
-    std::vector<Info> out;
-    out.reserve(m_entries.size());
-
-    for (const auto& e : m_entries)
-        out.push_back(Info{e->name, m_disabled.count(e->name) == 0});
-    return out;
+    return m_entries;
 }

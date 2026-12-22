@@ -37,6 +37,7 @@ bool make_bounds_preview(const Image& src, const std::vector<Rect>& bounds, Imag
 
 // 生成帧叠加预览图:共 N-1 格,每格叠加参考帧(洋红)与当前帧(绿),重叠白色,空白深灰。
 // compare_first=false 时参考帧为前一帧;true 时为第 1 帧。
+// hint 逐对给出重叠像素数占各自帧不透明像素总数的四舍五入整数百分比。
 // 网格沿用 rows x cols 与 canvas_w x canvas_h,原尺寸返回,不写盘
 bool make_align_preview(const std::vector<Image>& frames,
                         const std::vector<std::pair<int, int>>& offsets,
@@ -45,6 +46,7 @@ bool make_align_preview(const std::vector<Image>& frames,
                         int rows,
                         int cols,
                         bool compare_first,
+                        std::string& hint,
                         Image& out);
 
 }  // namespace sprite

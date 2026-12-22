@@ -15,7 +15,7 @@
 #include "common/str_util.hpp"
 #include "db/history_db.hpp"
 #include "mcp/mcp_registry.hpp"
-#include "tools/tool_registry.hpp"
+#include "term.hpp"
 
 namespace
 {
@@ -82,11 +82,10 @@ Command::Result do_help(Command::Env&, const std::string&)
                  "  /mcp on|off <名>   启用 / 停用某个 server(不重连)\n"
                  "  /mcp reload [名]   重连并重拉工具列表,不写名字就是全部\n"
                  "  /mcp tools         列出已注入的 MCP 工具名\n"
-                 "  /tools             列出内置工具及开关\n"
-                 "  /tools on|off <名> 启用 / 停用某个内置工具\n"
                  "  /sessions          列出历史会话\n"
                  "  /resume <id>       切到某个会话,打印历史、恢复上下文和工作目录\n"
                  "  /new               开新会话,清空当前上下文\n"
+                 "  /clear             清屏\n"
                  "  /delete <id>       删除某个会话(不可恢复)\n"
                  "  /exit              退出\n";
     return Command::Result::Handled;
@@ -268,44 +267,9 @@ Command::Result do_mcp(Command::Env&, const std::string& rest)
     return Command::Result::Handled;
 }
 
-// /tools 只管内置工具,MCP 的开关在 /mcp
-Command::Result do_tools(Command::Env&, const std::string& rest)
+Command::Result do_clear(Command::Env&, const std::string&)
 {
-    ToolRegistry& reg = ToolRegistry::instance();
-
-    if (rest.empty())
-    {
-        const auto items = reg.list();
-        if (items.empty())
-        {
-            std::cout << "没有内置工具\n";
-            return Command::Result::Handled;
-        }
-
-        for (const auto& it : items)
-            std::cout << (it.enabled ? "[on]  " : "[off] ") << it.name << "\n";
-        return Command::Result::Handled;
-    }
-
-    std::string name;
-    if (take_name(rest, "on ", name))
-    {
-        if (reg.enable(name))
-            std::cout << "已启用 " << name << "\n";
-        else
-            std::cout << "没有这个内置工具: " << name << "\n";
-        return Command::Result::Handled;
-    }
-    if (take_name(rest, "off ", name))
-    {
-        if (reg.disable(name))
-            std::cout << "已停用 " << name << "\n";
-        else
-            std::cout << "没有这个内置工具: " << name << "\n";
-        return Command::Result::Handled;
-    }
-
-    std::cout << "用法: /tools [on <名字>|off <名字>]\n";
+    cli::term::clear_screen();
     return Command::Result::Handled;
 }
 
@@ -385,11 +349,16 @@ Command::Result do_resume(Command::Env& c, const std::string& rest)
     const int usage = ctx.value.usage;
     const std::string workspace = ctx.value.workspace;
 
+    cli::term::clear_screen();
+
     c.agent.set_context(std::move(ctx.value.messages));
     c.agent.set_usage(usage);
     c.current = id;
 
-    std::cout << "已切到会话 " << id << ",历史 " << turns.value.size() << " 轮\n";
+    std::cout << "\n"
+              << cli::term::bold("已切到会话 " + std::to_string(id) + ", 历史 "
+                                 + std::to_string(turns.value.size()) + " 轮")
+              << "\n";
 
     // 工作目录跟着会话走。目录可能已经被删掉或挪走,打不开只警告,不挡恢复
     if (!workspace.empty())
@@ -407,8 +376,8 @@ Command::Result do_resume(Command::Env& c, const std::string& rest)
     }
     for (const auto& t : turns.value)
     {
-        std::cout << "你: " << t.question << "\n";
-        std::cout << "模型: " << t.answer << "\n";
+        std::cout << "\n" << cli::term::cyan("你: ") << t.question << "\n\n";
+        std::cout << cli::term::bold("模型:") << "\n" << t.answer << "\n";
     }
     return Command::Result::Handled;
 }
@@ -416,11 +385,12 @@ Command::Result do_resume(Command::Env& c, const std::string& rest)
 // 只清内存,不删库:旧会话原样留着,/resume 还能回去
 Command::Result do_new(Command::Env& c, const std::string&)
 {
+    cli::term::clear_screen();
     c.agent.set_context(std::vector<msg::Message>{});
     c.agent.set_usage(0);  // 新会话的用量从零开始,别拿上个会话的额度去判压缩
     c.agent.reset_workspace();
     c.current = 0;
-    std::cout << "已开始新会话,上下文已清空\n";
+    std::cout << "\n" << cli::term::bold("已开始新会话") << ",上下文已清空\n";
     return Command::Result::Handled;
 }
 
@@ -455,10 +425,11 @@ Command::Result do_delete(Command::Env& c, const std::string& rest)
 
     if (c.current == id)
     {
+        cli::term::clear_screen();
         c.agent.set_context(std::vector<msg::Message>{});
         c.agent.set_usage(0);
         c.current = 0;
-        std::cout << "已删除当前会话 " << id << ",上下文已清空\n";
+        std::cout << "\n" << cli::term::bold("已删除当前会话") << " " << id << ",上下文已清空\n";
         return Command::Result::Handled;
     }
 
@@ -497,10 +468,10 @@ Command::Result Command::handle(const std::string& input, Env env)
         {"/cd", do_cd},
         {"/pwd", do_pwd},
         {"/mcp", do_mcp},
-        {"/tools", do_tools},
         {"/sessions", do_sessions},
         {"/resume", do_resume},
         {"/new", do_new},
+        {"/clear", do_clear},
         {"/delete", do_delete},
         {"/exit", do_exit},
     };

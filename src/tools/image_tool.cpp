@@ -581,42 +581,6 @@ ToolResult ImageTool::image_resize(const std::string& argument, const ToolContex
                    + ",最近邻插值)");
 }
 
-ToolResult ImageTool::image_trim(const std::string& argument, const ToolContext& ctx)
-{
-    json j;
-    ToolResult e;
-    if (!parse_object(argument, j, e))
-        return e;
-
-    std::string id;
-    if (!parse_id(j, id, e))
-        return e;
-
-    file_index::Located at;
-    if (!locate_id(ctx, id, at, e))
-        return e;
-
-    Image img;
-    if (!load_image(at.abs_path, img, e))
-        return e;
-
-    const std::string before = size_of(img);
-    if (!img.trim())
-    {
-        return tool_fail("裁边失败(整张图都是透明的,没有可保留的内容)");
-    }
-
-    if (!commit(img, at.abs_path, e))
-        return e;
-
-    refresh_size(ctx, id);
-
-    std::string msg = "已裁边 " + id + ": " + before + " -> " + size_of(img);
-    if (before == size_of(img))
-        msg += "(没有可裁的空白,尺寸未变)";
-    return tool_ok(msg);
-}
-
 ToolResult ImageTool::image_stitch(const std::string& argument, const ToolContext& ctx)
 {
     json j;
@@ -687,14 +651,10 @@ ToolResult ImageTool::image_compare_frames(const std::string& argument, const To
     if (!parse_id(j, id, e))
         return e;
 
-    std::string requirement;
-    if (!json_util::get_str(j, "requirement", requirement))
-        return tool_fail("缺少字符串参数 requirement");
-    if (requirement.empty())
-        return tool_fail("requirement 为空");
-
-    std::string mode = "prev";
-    if (!json_util::get_str_opt(j, "mode", mode))
+    if (!j.contains("mode"))
+        return tool_fail("缺少字符串参数 mode");
+    std::string mode;
+    if (!json_util::get_str(j, "mode", mode))
         return tool_fail("参数 mode 必须是字符串");
     if (mode != "prev" && mode != "first")
         return tool_fail("参数 mode 只能是 prev 或 first");
@@ -712,11 +672,11 @@ ToolResult ImageTool::image_compare_frames(const std::string& argument, const To
     if (!load_frame_set_images(fs, frames, e))
         return e;
 
-    const int pair_count = n - 1;
     const int rows = fs.info.rows;
     const int cols = fs.info.cols;
 
     Image full;
+    std::string hint;
     if (!sprite::make_align_preview(frames,
                                     fs.info.offsets,
                                     fs.info.canvas_w,
@@ -724,6 +684,7 @@ ToolResult ImageTool::image_compare_frames(const std::string& argument, const To
                                     rows,
                                     cols,
                                     compare_first,
+                                    hint,
                                     full))
     {
         return tool_fail("生成帧叠加预览图失败(画布/网格超限)");
@@ -737,34 +698,7 @@ ToolResult ImageTool::image_compare_frames(const std::string& argument, const To
     if (!commit(preview, overlay_path, e))
         return e;
 
-    std::string prompt;
-    if (compare_first)
-    {
-        prompt =
-            "你是动画帧对齐助手。只根据帧叠加预览图,判断每一格中当前帧相对第 1 "
-            "帧的主体位置偏移,并给出调整方向建议;保留正常动作。\n"
-            "叠加图规则:按从左到右、从上到下,第 k 个有效格子对应帧对 (1, k+1):洋红色是第 1 "
-            "帧,荧光绿色是当前帧 k+1,重叠处白色,深灰色是空白背景。\n"
-            "只输出纯文本,每个当前帧一行,例如:帧 2:当前帧相对帧 1 偏左上,建议将帧 2 向右下调整。"
-            "若主体基本对齐或变化属于正常动作,写:帧 2:无需调整。";
-    }
-    else
-    {
-        prompt =
-            "你是动画帧对齐助手。只根据相邻帧叠加预览图,"
-            "判断每一对相邻帧中当前帧相对前一帧的主体位置偏移,并给出调整方向建议;保留正常动作。\n"
-            "叠加图规则:按从左到右、从上到下,第 k 个有效格子对应帧对 (k, k+1):洋红色是前一帧 "
-            "k,荧光绿色是当前帧 k+1,重叠处白色,深灰色是空白背景。\n"
-            "只输出纯文本,每个帧对一行,例如:帧 2:当前帧相对前一帧偏左上,建议将帧 2 向右下调整。"
-            "若主体基本对齐或变化属于正常动作,写:帧 2:无需调整。";
-    }
-
-    prompt += "本张图片共 " + std::to_string(pair_count) + " 个有效格子。\n";
-    prompt += "本次任务要求:" + requirement;
-    ToolResult resp = recognize_path(overlay_path, prompt, ctx);
-    if (!resp)
-        return resp;
-    return tool_ok("帧集 " + id + " 对齐建议:\n" + resp.value);
+    return tool_ok("帧集 " + id + " 帧间重叠比例:\n" + hint);
 }
 
 ToolResult ImageTool::image_adjust_frames(const std::string& argument, const ToolContext& ctx)
@@ -840,7 +774,7 @@ ToolResult ImageTool::image_adjust_frames(const std::string& argument, const Too
     return tool_ok(std::move(msg));
 }
 
-ToolResult ImageTool::image_split_frames(const std::string& argument, const ToolContext& ctx)
+ToolResult ImageTool::image_check_bounds(const std::string& argument, const ToolContext& ctx)
 {
     json j;
     ToolResult e;
@@ -859,6 +793,75 @@ ToolResult ImageTool::image_split_frames(const std::string& argument, const Tool
     if (!load_image(at.abs_path, img, e))
         return e;
 
+    const std::string advice = "该结果仅作参考,不一定准确.";
+    std::vector<Rect> bounds;
+    sprite::alpha_connected_bounds(img, bounds);
+    if (bounds.empty())
+        return tool_ok("包围盒数量: 0\n结论: 没有检测到不透明像素,无法对该图执行拆帧操作。"
+                       + advice);
+
+    const std::string count_line = "包围盒数量: " + std::to_string(bounds.size()) + "\n";
+    if (bounds.size() > 100)
+        return tool_ok(count_line + "结论: 包围盒过多,疑似粒子特效,无法对该图执行拆帧操作。"
+                       + advice);
+
+    long long sum_area = 0;
+    int min_w = bounds[0].w;
+    int min_h = bounds[0].h;
+    int max_w = bounds[0].w;
+    int max_h = bounds[0].h;
+    for (const Rect& r : bounds)
+    {
+        sum_area += static_cast<long long>(r.w) * r.h;
+        min_w = std::min(min_w, r.w);
+        min_h = std::min(min_h, r.h);
+        max_w = std::max(max_w, r.w);
+        max_h = std::max(max_h, r.h);
+    }
+
+    const long long image_area =
+        static_cast<long long>(img.width()) * static_cast<long long>(img.height());
+    if (image_area > sum_area * 8)
+        return tool_ok(count_line + "结论: 空白过多,疑似粒子特效,无法对该图执行拆帧操作。"
+                       + advice);
+
+    const long long max_area = static_cast<long long>(max_w) * max_h;
+    const long long min_area = static_cast<long long>(min_w) * min_h;
+    const bool has_tiny = max_area > min_area * 10;
+
+    std::string msg = count_line;
+    msg += "尺寸范围: " + std::to_string(min_w) + "x" + std::to_string(min_h) + " ~ "
+           + std::to_string(max_w) + "x" + std::to_string(max_h) + "\n";
+    if (has_tiny)
+        msg += "结论: 需要视觉模型合并包围盒。";
+    else
+        msg += "结论: 包围盒正常,一般无需视觉模型合并。";
+    return tool_ok(std::move(msg));
+}
+
+ToolResult ImageTool::image_split_frames(const std::string& argument, const ToolContext& ctx)
+{
+    json j;
+    ToolResult e;
+    if (!parse_object(argument, j, e))
+        return e;
+
+    std::string id;
+    if (!parse_id(j, id, e))
+        return e;
+
+    if (!j.contains("use_vision") || !j["use_vision"].is_boolean())
+        return tool_fail("缺少布尔参数 use_vision");
+    const bool use_vision = j["use_vision"].get<bool>();
+
+    file_index::Located at;
+    if (!locate_id(ctx, id, at, e))
+        return e;
+
+    Image img;
+    if (!load_image(at.abs_path, img, e))
+        return e;
+
     // 标注预览图只给视觉模型看,不登记也不删,留在 .spriteAgent/temp_/ 里方便回看
     const std::string preview_path = ctx.index->temp_preview_path(id);
     if (!ensure_parent(preview_path, e))
@@ -868,9 +871,9 @@ ToolResult ImageTool::image_split_frames(const std::string& argument, const Tool
     // 用红框缩略图 + 坐标列表提问,模型只回 JSON 分组;任何一步失败都保留原包围盒
     std::string merge_note;
     const auto merge =
-        [&ctx, &preview_path, &merge_note](const Image& src, std::vector<Rect>& bounds)
+        [&ctx, &preview_path, &merge_note, use_vision](const Image& src, std::vector<Rect>& bounds)
     {
-        if (static_cast<int>(bounds.size()) < 2)
+        if (!use_vision || static_cast<int>(bounds.size()) < 2)
             return;
 
         if (ctx.vision_client.config.model.empty())
@@ -906,7 +909,7 @@ ToolResult ImageTool::image_split_frames(const std::string& argument, const Tool
         }
 
         const std::string requirement =
-            "这张图是从一张精灵图里按像素连通区域自动分割的结果,红色矩形框标出了每一块。\n"
+            "这张图是从一张精灵表里按像素连通区域自动分割的结果,红色矩形框标出了每一块。\n"
             "每个框的编号和位置(单位:图中像素):\n"
             + list
             + "同一个角色常被拆成多块(比如身体和分离的部分特效),"

@@ -279,8 +279,10 @@ bool make_align_preview(const std::vector<Image>& frames,
                         int rows,
                         int cols,
                         bool compare_first,
+                        std::string& hint,
                         Image& out)
 {
+    hint.clear();
     if (frames.size() < 2 || frames.size() != offsets.size() || canvas_w <= 0 || canvas_h <= 0
         || rows <= 0 || cols <= 0)
     {
@@ -330,6 +332,9 @@ bool make_align_preview(const std::vector<Image>& frames,
         const int curr_y = offsets[k + 1].second;
         const int cell_x = static_cast<int>(k % static_cast<std::size_t>(cols)) * canvas_w;
         const int cell_y = static_cast<int>(k / static_cast<std::size_t>(cols)) * canvas_h;
+        long long sum = 0;
+        long long sum_a = 0;
+        long long sum_b = 0;
 
         for (int y = 0; y < canvas_h; ++y)
         {
@@ -340,20 +345,39 @@ bool make_align_preview(const std::vector<Image>& frames,
                 const bool b = active(curr, curr_x, curr_y, x, y);
 
                 unsigned char* d = sheet.data() + (row + static_cast<std::size_t>(cell_x + x)) * ch;
-                if (a)
+                if (a & b)
                 {
                     d[0] = 255;
-                    d[1] = b ? 255 : 0;
+                    d[1] = 255;
                     d[2] = 255;
+                    ++sum;
+                    ++sum_a;
+                    ++sum_b;
+                }
+                else if (a)
+                {
+                    d[0] = 255;
+                    d[1] = 0;
+                    d[2] = 255;
+                    ++sum_a;
                 }
                 else if (b)
                 {
                     d[0] = 0;
                     d[1] = 255;
                     d[2] = 0;
+                    ++sum_b;
                 }
             }
         }
+
+        const auto pct = [](long long part, long long total) -> int
+        { return total > 0 ? static_cast<int>((part * 100 + total / 2) / total) : 0; };
+        const int frame_a = static_cast<int>(ref) + 1;
+        const int frame_b = static_cast<int>(k) + 2;
+        hint += "帧 " + std::to_string(frame_a) + " 与帧 " + std::to_string(frame_b) + ": 重叠占帧 "
+                + std::to_string(frame_a) + " " + std::to_string(pct(sum, sum_a)) + "%, 占帧 "
+                + std::to_string(frame_b) + " " + std::to_string(pct(sum, sum_b)) + "%";
     }
 
     out = Image::from_rgba(static_cast<int>(merged_w), static_cast<int>(merged_h), sheet.data());

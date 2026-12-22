@@ -70,10 +70,8 @@ message(STATUS
 # CLI 保持原来的默认值;CMakePresets 里仍会逐项写清楚。
 if(SPRITEAGENT_FRONTEND_RESOLVED STREQUAL "gui")
     option(BUILD_TESTS "Build tests" OFF)
-    option(BUILD_EXAMPLES "Build examples" OFF)
 else()
     option(BUILD_TESTS "Build tests" ON)
-    option(BUILD_EXAMPLES "Build examples" ON)
 endif()
 option(ENABLE_ASAN "Enable AddressSanitizer" OFF)
 option(ENABLE_UBSAN "Enable UndefinedBehaviorSanitizer" OFF)
@@ -195,6 +193,7 @@ else()
     # 依赖方向单向:cli -> core。
     add_library(spriteAgent_cli STATIC
         cli/src/command.cpp
+        cli/src/term.cpp
     )
 
     target_include_directories(spriteAgent_cli PUBLIC

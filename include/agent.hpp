@@ -150,7 +150,7 @@ class Agent
     // 上下文压缩:system 保留,按轮次 / 工具调用次数 / 全压三种策略之一,
     void compact_context(std::vector<msg::Message>& msgs);
 
-    // 重建工具表:ToolRegistry 的可用内置工具 + MCP 当前快照。
+    // 重建工具表:全部内置工具 + MCP 当前快照。
     // 整表重建而不是增量增删,server 停用后它的工具自然消失
     void refresh_tools();
 

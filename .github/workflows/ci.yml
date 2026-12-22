@@ -1,9 +1,9 @@
 # ============================================================
 # CI
 #
-# 依赖全部下载到 $GITHUB_WORKSPACE/third_party/，再用 -DTHIRD_PARTY_DIR 覆盖
-# cmake/ThirdParty.cmake 里默认的 D:/third_party，所以本地开发环境完全不受影响，
-# CMake 一行都不用改。
+# 依赖全部下载到 $GITHUB_WORKSPACE/third_party/，再用 -D<库>_DIR 覆盖
+# cmake/ThirdParty.cmake 开头的本机默认路径，所以本地开发环境完全不受影响，
+# 只改 configure 参数。
 #
 # 目录名严格对齐 cmake/ThirdParty.cmake 里写死的那几个（解压后统一改名），
 # 不依赖 GitHub archive 解出来的顶层目录叫什么。
@@ -185,10 +185,13 @@ jobs:
         run: >
           cmake -B build/lint -G Ninja -DSPRITEAGENT_FRONTEND=cli
           -DCMAKE_BUILD_TYPE=Debug
-          -DTHIRD_PARTY_DIR="$env:THIRD_PARTY_DIR"
+          -DSTB_DIR="$env:THIRD_PARTY_DIR/stb"
+          -DNLOHMANN_JSON_DIR="$env:THIRD_PARTY_DIR/nlohmann_json"
+          -DOPENSSL_DIR="$env:THIRD_PARTY_DIR/openssl-win64-v3.5.8"
+          -DCURL_DIR="$env:THIRD_PARTY_DIR/curl-8.23.0"
+          -DSQLITECPP_DIR="$env:THIRD_PARTY_DIR/SQLiteCpp-3.4.0"
           -DGOOGLETEST_DIR="$env:THIRD_PARTY_DIR/googletest-1.18.0"
           -DBUILD_TESTS=ON
-          -DBUILD_EXAMPLES=OFF
 
       # runner 预装的 /c/Program Files/LLVM/bin/clang-format.exe 版本跟着镜像走，
       # 而 clang-format 跨版本会改变嵌套 braced-init-list 的排版：本地排过的代码，
@@ -209,7 +212,7 @@ jobs:
         timeout-minutes: 5
         shell: bash
         run: |
-          find src include tests examples cli \( -name '*.cpp' -o -name '*.hpp' \) -print0 \
+          find src include tests cli \( -name '*.cpp' -o -name '*.hpp' \) -print0 \
             | xargs -0 "$CLANG_FORMAT" --dry-run --Werror
 
       # 和 clang-format 同一个理由：runner 自带的 clang-tidy 版本跟不上 MSVC 的 STL，
@@ -517,10 +520,13 @@ jobs:
           cmake -B ${{ matrix.build_dir }} -G Ninja
           -DSPRITEAGENT_FRONTEND=cli
           -DCMAKE_BUILD_TYPE=Debug
-          -DTHIRD_PARTY_DIR="$env:THIRD_PARTY_DIR"
+          -DSTB_DIR="$env:THIRD_PARTY_DIR/stb"
+          -DNLOHMANN_JSON_DIR="$env:THIRD_PARTY_DIR/nlohmann_json"
+          -DOPENSSL_DIR="$env:THIRD_PARTY_DIR/openssl-win64-v3.5.8"
+          -DCURL_DIR="$env:THIRD_PARTY_DIR/curl-8.23.0"
+          -DSQLITECPP_DIR="$env:THIRD_PARTY_DIR/SQLiteCpp-3.4.0"
           -DGOOGLETEST_DIR="$env:THIRD_PARTY_DIR/googletest-1.18.0"
           -DBUILD_TESTS=ON
-          -DBUILD_EXAMPLES=OFF
           ${{ matrix.extra_args }}
 
       - name: Build

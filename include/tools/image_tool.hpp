@@ -11,7 +11,7 @@ struct ToolContext;
 //
 // 约定:
 //   * 参数只认索引 id,不接受任何路径;
-//   * 编辑类工具(image_resize / image_trim)就地改写那张图,写完刷新索引里的宽高;
+//   * 编辑类工具(image_resize)就地改写那张图,写完刷新索引里的宽高;
 //   * 生成类工具只给 name,落点由索引决定,
 //     写盘前后分两步登记 + 刷新,新 id 当轮就能用;
 //   * 写盘直接写目标文件,写到一半失败时目标文件是半截的;
@@ -33,21 +33,22 @@ ToolResult generate_image(const std::string& argument, const ToolContext& ctx);
 // false 时是目标像素尺寸。三个参数都必填
 ToolResult image_resize(const std::string& argument, const ToolContext& ctx);
 
-// {"id"} -> 原地按 alpha 裁掉四周透明空白
-ToolResult image_trim(const std::string& argument, const ToolContext& ctx);
-
 // {"id","name"} -> 按帧集记录的行列、画布和每帧偏移拼成一张图集。只接受帧集索引 id
 ToolResult image_stitch(const std::string& argument, const ToolContext& ctx);
 
 // {"id"}
-// -> 帧对齐第一步:按 alpha 分割出包围盒,再由视觉模型把属于同一帧的碎块合并,
+// -> 检查 alpha 连通包围盒数量与尺寸差异,返回是否需要视觉模型合并包围盒或无法拆帧的结论。
+//    结论仅作参考,不一定准确;无法处理时需询问用户,用户可要求继续拆帧。
+ToolResult image_check_bounds(const std::string& argument, const ToolContext& ctx);
+
+// {"id","use_vision"}
+// -> 帧对齐第一步:按 alpha 分割出包围盒;use_vision=true 时再由视觉模型把属于同一帧的碎块合并,
 //    整组帧登记为一个帧集索引(初始偏移居中,画布取最大帧尺寸),原图不动。
-// 视觉模型没配或调用失败时跳过合并,直接按分割结果拆
+//    use_vision 必填;视觉模型没配或调用失败时跳过合并,直接按分割结果拆
 ToolResult image_split_frames(const std::string& argument, const ToolContext& ctx);
 
-// {"id","requirement","mode"?} + 帧集索引 id
-// -> 按 mode 生成 N-1 格叠加预览图(prev: 相邻帧; first: 全部与第 1 帧),
-//    requirement 为本次对齐任务要求,交给视觉模型返回纯文本对齐建议,不修改帧偏移。
+// {"id","mode"}
+// -> 按 mode 生成 N-1 格叠加预览图,返回每对帧的重叠比例(占各自帧不透明像素的整数百分比)。
 ToolResult image_compare_frames(const std::string& argument, const ToolContext& ctx);
 
 // {"id","adjustments":[{"frame","dx","dy"}...]}

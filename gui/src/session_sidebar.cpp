@@ -353,7 +353,7 @@ SessionSidebar::SessionSidebar(QWidget* parent) : QWidget(parent) {
     footerRow->setContentsMargins(style::GAP_LG, style::GAP_SM, style::GAP_LG, style::GAP_MD);
     footerRow->setSpacing(style::GAP_SM);
 
-    auto* backendLabel = plainLabel(QStringLiteral("v_0.1.0"), style::FS_XS, footer,
+    auto* backendLabel = plainLabel(QStringLiteral("v0.1.0-alpha.1"), style::FS_XS, footer,
                                     QStringLiteral("backendLabel"));
     footerRow->addWidget(backendLabel, 1);
     root->addWidget(footer);

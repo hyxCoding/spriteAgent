@@ -22,8 +22,8 @@
 
 `title` 是短标签，默认截取自首轮问题、能改。
 
-`workspace` 是会话绑定的工作目录，每次 `commit_turn` 跟着刷新：会话中途 `/cd` 换过目录，
-下次 `/resume` 恢复的是最后那个。存绝对路径（正斜杠 UTF-8），空串表示没设过。
+`workspace` 是会话绑定的工作目录，每次 `commit_turn` 跟着刷新，恢复会话时读回最后那个。
+存绝对路径（正斜杠 UTF-8），空串表示没设过。
 目录可能已经被删掉或挪走，所以恢复失败只警告，不挡会话恢复。
 
 ### turns
@@ -180,18 +180,48 @@ CREATE TABLE IF NOT EXISTS files (
     height      INTEGER NOT NULL,
     description TEXT NOT NULL DEFAULT ''
 ) STRICT;
+
+CREATE TABLE IF NOT EXISTS frame_sets (
+    id          TEXT PRIMARY KEY,          -- set_<源图 id>
+    rel_dir     TEXT NOT NULL UNIQUE,      -- 正斜杠，相对工作目录
+    source_id   TEXT NOT NULL DEFAULT '',  -- 源图 id
+    canvas_w    INTEGER NOT NULL,
+    canvas_h    INTEGER NOT NULL,
+    frame_count INTEGER NOT NULL,
+    rows        INTEGER NOT NULL DEFAULT 0,
+    cols        INTEGER NOT NULL DEFAULT 0,
+    description TEXT NOT NULL DEFAULT ''
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS frame_offsets (
+    set_id   TEXT NOT NULL,
+    idx      INTEGER NOT NULL,             -- 1..frame_count
+    offset_x INTEGER NOT NULL,
+    offset_y INTEGER NOT NULL,
+    PRIMARY KEY (set_id, idx)
+) STRICT;
 ```
 
 PRAGMA 和会话库同一套：`journal_mode=WAL`、`synchronous=NORMAL`、`busy_timeout=5000`。
 不设 `page_size`（行只有几十字节，用不上 4KB 页），也不设 `wal_autocheckpoint`
 （索引的写入量比上下文小几个数量级）。
 
-`rel_path` 上的 UNIQUE 是去重的唯一手段：同一路径重复扫描不会新增行。
+`files` 存普通图片。`rel_path` 上的 UNIQUE 是去重的唯一手段：同一路径重复扫描不会新增行。
 `id` 按相对路径哈希，原地改图不会变；`id` 查询区分大小写，正好走主键索引。
-
 扫描每次都读文件头拿宽高，和库里对不上就 UPDATE —— 原地 resize 之后索引里的尺寸跟着变。
 增删改包在一个事务里 —— 不开事务逐条 INSERT，几千个文件就是几千次 fsync。
-磁盘上没了的记录直接 `DELETE`，不留软删除标记；描述跟着记录一起没。
+磁盘上没了的记录直接 `DELETE`，不留软删除标记；描述跟着记录一起没
+（扫描超上限或遍历中断时跳过删除，避免误删没扫到的记录）。
+扫描递归子目录,跳过 `.` 开头的目录和文件;只收后缀是 `.png` 且 PNG 文件头合法的文件。
+所以 `.spriteAgent` 里的帧文件不会进 `files`。
+
+`frame_sets` 存帧集，一个源图最多对应一个帧集：`id = set_<源图 id>`，`rel_dir` 固定为
+`.spriteAgent/frame_sets_/<源图 id>`；`frame_offsets` 按 `idx` 存每帧在画布上的偏移。
+同一源图重新拆帧时按 `rel_dir` 覆盖更新，保留原有描述。
+`load_frame_set` 每次使用前校验帧目录存在、`01.png…NN.png` 齐全且没有超出帧数的编号帧、
+文件可读、偏移不超出画布；校验失败会删除该帧集记录，并在错误里指出 `source_id`。
+`list` / `find_many` / `set_descriptions` 同时覆盖普通图片和帧集；`locate` 只查普通图片。
+`update_frame_set_offsets` 在一个事务里更新画布尺寸并整体替换偏移。
 
 ### 新文件落在哪
 
@@ -200,15 +230,20 @@ PRAGMA 和会话库同一套：`journal_mode=WAL`、`synchronous=NORMAL`、`busy
 | 谁产出的 | 落点 |
 | --- | --- |
 | `generate_image` / `image_stitch` | `<cwd>/generated_images_/<name>.png` |
-| `image_split_frames` | `<cwd>/sprite_anim_frames_/<源图主干>/<源图主干>_01.png … _99.png` |
+| `image_split_frames` | `<cwd>/.spriteAgent/frame_sets_/<源图 id>/01.png … 99.png` |
 
-写入分三步，对应索引的三个方法：
+普通图片分三步：
 
-1. `register_image(name)` / `register_frames(id, count)` —— 先插一行，宽高记 0，
-   返回 `{id, path}`。文件这时还不存在。
+1. `register_image(name)` —— 先插一行，宽高记 0，返回 `{id, path}`。文件这时还不存在。
 2. 工具按返回的 path 写盘。
 3. `update_size(id)` —— 读文件头把宽高补进那一行。
 
 先登记后写盘，是为了让新 ID 在同一轮里就能用（拆帧 → 拼回这条流程靠它）。
 写盘失败时库里会留一行宽高为 0 的记录，下一轮扫描发现文件不在，直接删掉。
+
+帧集分三步：
+
+1. `prepare_frame_set(source_id, count)` —— 只算目录和 `01.png…NN.png` 的绝对路径，不写库、不写文件。
+2. 工具按返回的落点写帧文件。
+3. `register_frame_set(...)` —— 写 `frame_sets` 行并整体替换 `frame_offsets`，返回帧集 id。
 

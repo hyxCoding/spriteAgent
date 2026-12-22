@@ -10,58 +10,61 @@
 # 具体是哪个文件,不留到编译期变成一堆 "无法打开源文件 json.hpp"。
 # ============================================================
 
-# ========== 第三方库根目录 ==========
-# 换机器时用 -DTHIRD_PARTY_DIR=... 覆盖即可
-set(THIRD_PARTY_DIR "D:/third_party" CACHE PATH "第三方库根目录")
+# ========== 依赖路径 ==========
+# 每个库单独配置,可指向不同目录;换机器只改这里,也可用 -D<变量名>=... 覆盖
+set(STB_DIR           "D:/third_party/stb"                  CACHE PATH "stb 目录")
+set(NLOHMANN_JSON_DIR "D:/third_party/nlohmann_json"        CACHE PATH "nlohmann_json 目录")
+set(OPENSSL_DIR       "D:/third_party/openssl-win64-v3.5.8" CACHE PATH "OpenSSL 根目录")
+set(CURL_DIR          "D:/third_party/curl-8.23.0"          CACHE PATH "curl 源码目录")
+set(SQLITECPP_DIR     "D:/third_party/SQLiteCpp-3.4.0"      CACHE PATH "SQLiteCpp 源码目录")
+set(GOOGLETEST_DIR    "D:/third_party/googletest-1.18.0"    CACHE PATH "googletest 源码目录")
 
 # 变量名故意不叫 OPENSSL_ROOT:CMake 3.27+ 的 CMP0144 把 <PACKAGENAME>_ROOT
 # 当成 find_package 的搜索根,叫 OPENSSL_ROOT 会被 curl 里的 find_package(OpenSSL)
 # 看到并报 "OPENSSL_ROOT is set ... find_package is ignoring the variable"。
 # OPENSSL_ROOT_DIR(带 _DIR)才是 FindOpenSSL 认的变量,下面会显式设置。
-set(OPENSSL_HOME     "${THIRD_PARTY_DIR}/openssl-win64-v3.5.8")
-set(CURL_ROOT        "${THIRD_PARTY_DIR}/curl-8.23.0")
 
 # ========== 依赖存在性检查 ==========
 # 这里列的是"后面真的会用到"的文件:头文件、导入库、运行时 DLL。
 # 少一个就停,不做任何降级处理。
 set(_spriteagent_required
-    "${THIRD_PARTY_DIR}/stb/stb_image.h"
-    "${THIRD_PARTY_DIR}/stb/stb_image_write.h"
-    "${THIRD_PARTY_DIR}/nlohmann_json/json.hpp"
+    "${STB_DIR}/stb_image.h"
+    "${STB_DIR}/stb_image_write.h"
+    "${NLOHMANN_JSON_DIR}/json.hpp"
 
     # curl 是源码包,从源码编(见下面 curl 段),所以要检查头文件和 CMakeLists
-    "${CURL_ROOT}/include/curl/curl.h"
-    "${CURL_ROOT}/CMakeLists.txt"
+    "${CURL_DIR}/include/curl/curl.h"
+    "${CURL_DIR}/CMakeLists.txt"
 
-    "${OPENSSL_HOME}/include/openssl/ssl.h"
-    "${OPENSSL_HOME}/lib/VC/x64/MD/libssl.lib"
-    "${OPENSSL_HOME}/lib/VC/x64/MD/libcrypto.lib"
-    "${OPENSSL_HOME}/bin/libssl-3-x64.dll"
-    "${OPENSSL_HOME}/bin/libcrypto-3-x64.dll"
+    "${OPENSSL_DIR}/include/openssl/ssl.h"
+    "${OPENSSL_DIR}/lib/VC/x64/MD/libssl.lib"
+    "${OPENSSL_DIR}/lib/VC/x64/MD/libcrypto.lib"
+    "${OPENSSL_DIR}/bin/libssl-3-x64.dll"
+    "${OPENSSL_DIR}/bin/libcrypto-3-x64.dll"
 )
 
 foreach(_file IN LISTS _spriteagent_required)
     if(NOT EXISTS "${_file}")
         message(FATAL_ERROR
             "找不到依赖文件: ${_file}\n"
-            "当前 THIRD_PARTY_DIR = \"${THIRD_PARTY_DIR}\"")
+            "检查 cmake/ThirdParty.cmake 开头的各依赖路径")
     endif()
 endforeach()
 
 # ---------- stb / nlohmann_json ----------
 # stb 要给测试用(测试里 include <stb_image.h> 读回像素),所以不能是 PRIVATE
 target_include_directories(spriteAgent_core PUBLIC
-    ${THIRD_PARTY_DIR}/stb
-    ${THIRD_PARTY_DIR}/nlohmann_json
+    ${STB_DIR}
+    ${NLOHMANN_JSON_DIR}
 )
 
 # ---------- OpenSSL ----------
 # 这个包只带 MD(Release CRT)版,没有 MDd 目录。导入库本身不含 CRT 代码,
 # 链接不会报错;但 Debug 构建的 exe 用 /MDd,和 DLL 内部的 /MD 是两套 CRT,
 # 跨边界传 FILE* / malloc 内存时才会出问题
-set(OPENSSL_INCLUDE  "${OPENSSL_HOME}/include")
-set(OPENSSL_LIB_DIR  "${OPENSSL_HOME}/lib/VC/x64/MD")
-set(OPENSSL_BIN_DIR  "${OPENSSL_HOME}/bin")
+set(OPENSSL_INCLUDE  "${OPENSSL_DIR}/include")
+set(OPENSSL_LIB_DIR  "${OPENSSL_DIR}/lib/VC/x64/MD")
+set(OPENSSL_BIN_DIR  "${OPENSSL_DIR}/bin")
 
 target_include_directories(spriteAgent_core PUBLIC
     ${OPENSSL_INCLUDE}
@@ -93,7 +96,7 @@ target_link_libraries(spriteAgent_core PUBLIC
 # (lib/VC/x64/MD),FindOpenSSL 的自动探测在 MSVC 下对 runtime 后缀
 # (MD/MDd)有玄学,所以把三个 cache 变量直接钉死,让 find_path/find_library
 # 跳过搜索 —— 这是 CMake 的既定行为:变量已在 cache 里就不再找。
-set(OPENSSL_ROOT_DIR "${OPENSSL_HOME}")
+set(OPENSSL_ROOT_DIR "${OPENSSL_DIR}")
 set(OPENSSL_INCLUDE_DIR "${OPENSSL_INCLUDE}" CACHE PATH "" FORCE)
 set(OPENSSL_SSL_LIBRARY "${OPENSSL_LIB_DIR}/libssl.lib" CACHE FILEPATH "" FORCE)
 set(OPENSSL_CRYPTO_LIBRARY "${OPENSSL_LIB_DIR}/libcrypto.lib" CACHE FILEPATH "" FORCE)
@@ -132,7 +135,7 @@ set(CURL_USE_LIBPSL       OFF CACHE BOOL "" FORCE)
 # -> CURL_BUILD_TESTING -> if(CURL_BUILD_TESTING) add_subdirectory(tests)。
 set(BUILD_TESTING         OFF CACHE BOOL "" FORCE)
 
-add_subdirectory("${CURL_ROOT}"
+add_subdirectory("${CURL_DIR}"
                  "${CMAKE_BINARY_DIR}/_deps/curl"
                  EXCLUDE_FROM_ALL)
 
@@ -151,8 +154,6 @@ set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
 # 必须放在上面 BUILD_SHARED_LIBS 收回 OFF 之后:SQLiteCpp 和 sqlite3 都是
 # 不带类型的 add_library,开关是 ON 的话会被编成 DLL —— 和 googletest 当初
 # 踩的是同一个坑(产物落在别的目录,运行时 0xc0000135)。
-set(SQLITECPP_DIR "${THIRD_PARTY_DIR}/SQLiteCpp-3.4.0" CACHE PATH "SQLiteCpp 源码根目录")
-
 foreach(_file IN ITEMS
     "${SQLITECPP_DIR}/CMakeLists.txt"
     "${SQLITECPP_DIR}/sqlite3/sqlite3.c"
@@ -221,8 +222,6 @@ add_custom_target(spriteagent_runtime_dlls
 add_dependencies(spriteagent_runtime_dlls libcurl_shared)
 
 # ========== googletest ==========
-set(GOOGLETEST_DIR "D:/third_party/googletest-1.18.0" CACHE PATH "googletest 源码根目录")
-
 if(BUILD_TESTS)
     if(NOT EXISTS "${GOOGLETEST_DIR}/CMakeLists.txt")
         message(FATAL_ERROR
