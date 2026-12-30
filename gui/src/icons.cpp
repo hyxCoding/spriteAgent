@@ -4,7 +4,6 @@
 
 #include <QGuiApplication>
 #include <QHash>
-#include <QLinearGradient>
 #include <QPainter>
 #include <QPainterPath>
 #include <QPen>
@@ -192,30 +191,37 @@ QPixmap logoPixmap(int size) {
     QPixmap pixmap = blankPixmap(size);
     QPainter painter(&pixmap);
     painter.setRenderHint(QPainter::Antialiasing, true);
-    const QRectF base(0, 0, size, size);
 
-    QLinearGradient gradient(base.topLeft(), base.bottomRight());
-    gradient.setColorAt(0.0, resolveColor(style::ACCENT_GRAD_FROM));
-    gradient.setColorAt(1.0, resolveColor(style::ACCENT_GRAD_TO));
+            // 重叠双帧：两帧各 30×30、圆角 9，沿对角线错开 18，交叠 12×12（40%）。
+            // 按 64×64 网格设计后整体等比缩放，四周留 8 格余量，与其它手绘图标一致。
+    constexpr qreal kSpan = 64.0;
+    constexpr qreal kFrame = 30.0;
+    constexpr qreal kOffset = 18.0;
+    constexpr qreal kRadius = 9.0;
+    constexpr qreal kInset = 8.0;
+
+    painter.scale(size / kSpan, size / kSpan);
+    const QRectF back(kInset, kInset, kFrame, kFrame);
+    const QRectF front(kInset + kOffset, kInset + kOffset, kFrame, kFrame);
+
+            // 后帧：深青，作为参照的那一帧
     painter.setPen(Qt::NoPen);
-    painter.setBrush(gradient);
-    painter.drawRoundedRect(base, size * 0.28, size * 0.28);
+    painter.setBrush(QColor(QStringLiteral("#0F4A44")));
+    painter.drawRoundedRect(back, kRadius, kRadius);
 
-    const qreal inset = size * 0.24;
-    const qreal star = size - inset * 2;
-    painter.translate(inset, inset);
-    painter.scale(star / kGrid, star / kGrid);
-    painter.setBrush(resolveColor(style::TEXT_ON_FILL));
-    QPainterPath path(QPointF(8, 2.6));
-    path.lineTo(9.4, 6.6);
-    path.lineTo(13.4, 8);
-    path.lineTo(9.4, 9.4);
-    path.lineTo(8, 13.4);
-    path.lineTo(6.6, 9.4);
-    path.lineTo(2.6, 8);
-    path.lineTo(6.6, 6.6);
-    path.closeSubpath();
-    painter.drawPath(path);
+            // 前帧：亮青，当前帧
+    painter.setBrush(QColor(QStringLiteral("#2FB39B")));
+    painter.drawRoundedRect(front, kRadius, kRadius);
+
+            // 交叠区：两色叠印后的第三阶深青。不填白 —— 界面背景本身是暖白，
+            // 白块看上去像被挖掉一角。用两帧路径求交后填充，边缘仍是矢量。
+    QPainterPath backPath;
+    backPath.addRoundedRect(back, kRadius, kRadius);
+    QPainterPath frontPath;
+    frontPath.addRoundedRect(front, kRadius, kRadius);
+    painter.setBrush(QColor(QStringLiteral("#186F64")));
+    painter.drawPath(backPath.intersected(frontPath));
+
     painter.end();
     return pixmap;
 }

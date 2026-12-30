@@ -55,13 +55,13 @@ public:
         auto* row = new QHBoxLayout;
         row->setSpacing(style::GAP_SM);
         row->addStretch(1);
-        auto* cancel = new QPushButton(tr("取消"), this);
+        auto* cancel = new QPushButton(QString("取消"), this);
         cancel->setObjectName(QStringLiteral("ghost"));
         cancel->setCursor(Qt::PointingHandCursor);
         connect(cancel, &QPushButton::clicked, this, &QWidget::hide);
         row->addWidget(cancel);
 
-        auto* confirm = new QPushButton(tr("删除"), this);
+        auto* confirm = new QPushButton(QString("删除"), this);
         confirm->setObjectName(QStringLiteral("danger"));
         confirm->setCursor(Qt::PointingHandCursor);
         connect(confirm, &QPushButton::clicked, this, [this, onConfirm] {
@@ -333,8 +333,8 @@ SessionSidebar::SessionSidebar(QWidget* parent) : QWidget(parent) {
             confirm_->deleteLater();
         }
         auto* popover = new ConfirmPopover(
-            window(), tr("删除「%1」？").arg(shorten(target.title, 10)),
-            tr("会话和它的全部消息会一起删掉，无法恢复。"),
+            window(), QString("删除「%1」？").arg(shorten(target.title, 10)),
+            QString("会话和它的全部消息会一起删掉，无法恢复。"),
             [this, id = target.id] { emit deleted(id); });
         confirm_ = popover;
         popover->showAt(anchor);

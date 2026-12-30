@@ -54,7 +54,7 @@ ChoicePanel::ChoicePanel(QWidget* parent) : QWidget(parent) {
     body->addLayout(options_);
 
     // 自定义按钮与普通选项同款；点击后原地切换成编辑框。
-    customButton_ = new QPushButton(tr("自定义"), card_);
+    customButton_ = new QPushButton(QString("自定义"), card_);
     customButton_->setObjectName(QStringLiteral("choice"));
     customButton_->setFont(uiFont(style::FS_BASE));
     customButton_->setFixedHeight(style::LIST_ROW_H);
@@ -64,7 +64,7 @@ ChoicePanel::ChoicePanel(QWidget* parent) : QWidget(parent) {
     custom_ = new QLineEdit(card_);
     custom_->setObjectName(QStringLiteral("choiceCustom"));
     custom_->setFont(uiFont(style::FS_BASE));
-    custom_->setPlaceholderText(tr("写一条自己的…"));
+    custom_->setPlaceholderText(QString("写一条自己的…"));
     custom_->setFixedHeight(style::LIST_ROW_H);
     custom_->hide();
     body->addWidget(custom_);
@@ -74,7 +74,7 @@ ChoicePanel::ChoicePanel(QWidget* parent) : QWidget(parent) {
     footer->setSpacing(style::GAP_SM);
     footer->addStretch(1);
 
-    confirm_ = new QPushButton(tr("确认"), card_);
+    confirm_ = new QPushButton(QString("确认"), card_);
     confirm_->setObjectName(QStringLiteral("primary"));
     confirm_->setFixedHeight(style::CONTROL_H_MD);
     confirm_->setCursor(Qt::PointingHandCursor);

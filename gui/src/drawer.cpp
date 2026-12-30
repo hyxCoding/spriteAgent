@@ -147,14 +147,14 @@ QWidget* Drawer::buildHead() {
     auto* row = new QHBoxLayout;
     row->setContentsMargins(0, 0, 0, 0);
     row->setSpacing(style::GAP_SM);
-    auto* title = plainLabel(tr("MCP 服务"), style::FS_MD, head, QStringLiteral("drawerTitle"));
+    auto* title = plainLabel(QString("MCP 服务"), style::FS_MD, head, QStringLiteral("drawerTitle"));
     row->addWidget(title, 1);
     auto* close = iconButton(head, Icon::Close, style::CONTROL_H_SM, 16);
     connect(close, &QPushButton::clicked, this, &Drawer::closeRequested);
     row->addWidget(close);
     layout->addLayout(row);
 
-    auto* subtitle = plainLabel(tr("启用的服务器会加载工具并接入对话；停用只收起工具。"),
+    auto* subtitle = plainLabel(QString("启用的服务器会加载工具并接入对话；停用只收起工具。"),
                                 style::FS_SM, head, QStringLiteral("drawerSubtitle"));
     subtitle->setWordWrap(true);
     layout->addWidget(subtitle);

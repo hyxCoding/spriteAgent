@@ -41,7 +41,7 @@ ContextPanel::ContextPanel(QWidget* parent) : Popover(parent) {
     left->addWidget(usedLine_);
     top->addLayout(left, 1);
 
-    auto* caption = new QLabel(tr("上下文占用"), this);
+    auto* caption = new QLabel(QString("上下文占用"), this);
     caption->setObjectName(QStringLiteral("sectionTitle"));
     caption->setFont(trackedFont(style::FS_SM, 0.3, true));
     caption->setAlignment(Qt::AlignRight | Qt::AlignTop);
@@ -79,9 +79,9 @@ ContextPanel::ContextPanel(QWidget* parent) : Popover(parent) {
         return value;
     };
 
-    windowValue_ = addRow(tr("上下文窗口"));
-    usedValue_ = addRow(tr("已使用"));
-    leftValue_ = addRow(tr("剩余"));
+    windowValue_ = addRow(QString("上下文窗口"));
+    usedValue_ = addRow(QString("已使用"));
+    leftValue_ = addRow(QString("剩余"));
     body->addLayout(rows);
 
     hint_ = new QLabel(this);
@@ -107,27 +107,27 @@ void ContextPanel::sync() {
                                            : QStringLiteral("—"));
 
     if (!hasModel) {
-        usedLine_->setText(tr("尚未选择模型"));
+        usedLine_->setText(QString("尚未选择模型"));
         windowValue_->setText(QStringLiteral("—"));
         usedValue_->setText(QStringLiteral("—"));
         leftValue_->setText(QStringLiteral("—"));
-        hint_->setText(tr("选择一个模型后即可查看上下文占用。"));
+        hint_->setText(QString("选择一个模型后即可查看上下文占用。"));
         bar_->setValue(0);
     } else if (!hasUsage) {
-        usedLine_->setText(tr("暂无用量"));
-        windowValue_->setText(tr("%1 tokens").arg(formatContextLimit(*limit_)));
+        usedLine_->setText(QString("暂无用量"));
+        windowValue_->setText(QString("%1 tokens").arg(formatContextLimit(*limit_)));
         usedValue_->setText(QStringLiteral("—"));
         leftValue_->setText(QStringLiteral("—"));
-        hint_->setText(tr("发出第一条消息后，这里会显示上下文占用。"));
+        hint_->setText(QString("发出第一条消息后，这里会显示上下文占用。"));
         bar_->setValue(0);
     } else {
         const int used = *used_;
         const int limit = *limit_;
         usedLine_->setText(formatContextUsage(used, limit));
-        windowValue_->setText(tr("%1 tokens").arg(formatContextLimit(limit)));
-        usedValue_->setText(tr("%1 tokens").arg(formatContextLimit(used)));
-        leftValue_->setText(tr("%1 tokens").arg(formatContextLimit(qMax(limit - used, 0))));
-        hint_->setText(tr("按最近一次模型调用的输入 + 输出 token 估算。"));
+        windowValue_->setText(QString("%1 tokens").arg(formatContextLimit(limit)));
+        usedValue_->setText(QString("%1 tokens").arg(formatContextLimit(used)));
+        leftValue_->setText(QString("%1 tokens").arg(formatContextLimit(qMax(limit - used, 0))));
+        hint_->setText(QString("按最近一次模型调用的输入 + 输出 token 估算。"));
         bar_->setValue(qMin(kBarSteps, int(std::round(qreal(used) / limit * kBarSteps))));
     }
 }

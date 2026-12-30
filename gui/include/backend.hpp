@@ -106,6 +106,9 @@ signals:
                        int usage);
     void sessionCleared(qint64 id);
     void turnFinished(const QString& reply, const QString& error);
+    void compactingStarted();
+    void reasoningStarted();
+    void executingStarted();
     void summaryShown(const QString& body);
     void serversLoaded(const QVector<McpEntry>& servers);
     void syncModelInfo(int index, const QString& name, int used, int limit);

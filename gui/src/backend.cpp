@@ -113,20 +113,20 @@ void BackendWorker::start() {
     try {
         cfg = config::load_config(config::ConfigPaths{}, report);
     } catch (const std::exception& e) {
-        emit errorOccurred(tr("配置解析失败: %1").arg(QString::fromUtf8(e.what())));
+        emit errorOccurred(QString("配置解析失败: %1").arg(QString::fromUtf8(e.what())));
         emitModels();
         return;
     } catch (...) {
-        emit errorOccurred(tr("配置解析失败"));
+        emit errorOccurred(QString("配置解析失败"));
         emitModels();
         return;
     }
 
     for (const std::string& warning : report.warnings)
-        emit errorOccurred(tr("配置: %1").arg(toQ(warning)));
+        emit errorOccurred(QString("配置: %1").arg(toQ(warning)));
 
     if (!report.ok) {
-        emit errorOccurred(tr("配置错误: %1").arg(toQ(report.error)));
+        emit errorOccurred(QString("配置错误: %1").arg(toQ(report.error)));
         emitModels();
         return;
     }
@@ -145,6 +145,11 @@ void BackendWorker::start() {
     agent_->set_summary_handler([this](const std::string& body) {
         emit summaryShown(toQ(body));
     });
+    agent_->set_reasoning([this] { emit reasoningStarted(); });
+    std::function<void()> onCompacting = [this] { emit compactingStarted(); };
+    agent_->set_compacting(onCompacting);
+    std::function<void()> onExecuting = [this] { emit executingStarted(); };
+    agent_->set_executing(onExecuting);
 
     serverUrls_.clear();
     for (const auto& server : cfg.servers)
@@ -153,7 +158,7 @@ void BackendWorker::start() {
     auto opened = history_.open("agent.db");
     dbOpen_ = static_cast<bool>(opened);
     if (!dbOpen_)
-        emit errorOccurred(tr("会话库打开失败，本次不落库: %1").arg(toQ(opened.detail)));
+        emit errorOccurred(QString("会话库打开失败，本次不落库: %1").arg(toQ(opened.detail)));
 
     emitSessions();
     emitModels();
@@ -166,7 +171,7 @@ void BackendWorker::start() {
         hasServers = hasServers || info.enabled;
 
     if (hasServers) {
-        emit statusChanged(tr("正在加载 MCP"), true);
+        emit statusChanged(QString("正在加载 MCP"), true);
         for (const auto& info : servers) {
             if (info.enabled)
                 registry.load(info.name);
@@ -174,12 +179,12 @@ void BackendWorker::start() {
         emitServers();
     }
 
-    emit statusChanged(tr("就绪"), false);
+    emit statusChanged(QString("就绪"), false);
 }
 
 void BackendWorker::send(const QString& text) {
     if (!agent_ || agent_->client_count() == 0) {
-        emit turnFinished(QString(), tr("没有可用的模型配置"));
+        emit turnFinished(QString(), QString("没有可用的模型配置"));
         return;
     }
 
@@ -191,9 +196,9 @@ void BackendWorker::send(const QString& text) {
     try {
         reply = agent_->run(input);
     } catch (const std::exception& e) {
-        error = tr("本轮异常: %1").arg(QString::fromUtf8(e.what()));
+        error = QString("本轮异常: %1").arg(QString::fromUtf8(e.what()));
     } catch (...) {
-        error = tr("本轮异常");
+        error = QString("本轮异常");
     }
 
     if (!error.isEmpty()) {
@@ -208,7 +213,7 @@ void BackendWorker::send(const QString& text) {
         agent_->set_context(std::move(before));
         emit usageChanged(agent_->usage());
         const QString reason = toQ(reply);
-        emit turnFinished(QString(), reason.isEmpty() ? tr("本轮未完成") : reason);
+        emit turnFinished(QString(), reason.isEmpty() ? QString("本轮未完成") : reason);
         return;
     }
 
@@ -219,7 +224,7 @@ void BackendWorker::send(const QString& text) {
         auto committed = history_.commit_turn(current_, input, reply, agent_->context(),
                                               agent_->usage(), agent_->workspace());
         if (!committed) {
-            emit errorOccurred(tr("本轮未写入会话库: %1").arg(toQ(committed.detail)));
+            emit errorOccurred(QString("本轮未写入会话库: %1").arg(toQ(committed.detail)));
         } else {
             current_ = committed.value;
             if (fresh) {
@@ -256,7 +261,7 @@ void BackendWorker::openSession(qint64 id) {
     if (!dbOpen_) {
         resetToEmpty();
         emit sessionCleared(id);
-        emit errorOccurred(tr("会话库未打开，无法恢复会话"));
+        emit errorOccurred(QString("会话库未打开，无法恢复会话"));
         return;
     }
 
@@ -265,7 +270,7 @@ void BackendWorker::openSession(qint64 id) {
     if (!turns || !context) {
         resetToEmpty();
         emit sessionCleared(id);
-        emit errorOccurred(tr("读取会话 %1 失败: %2")
+        emit errorOccurred(QString("读取会话 %1 失败: %2")
                                .arg(id)
                                .arg(toQ(turns ? context.detail : turns.detail)));
         return;
@@ -275,7 +280,7 @@ void BackendWorker::openSession(qint64 id) {
     if (turns.value.empty() && context.value.messages.empty()) {
         resetToEmpty();
         emit sessionCleared(id);
-        emit errorOccurred(tr("没有 id 为 %1 的会话").arg(id));
+        emit errorOccurred(QString("没有 id 为 %1 的会话").arg(id));
         return;
     }
 
@@ -289,7 +294,7 @@ void BackendWorker::openSession(qint64 id) {
     // 工作目录跟着会话走；目录被删掉只警告，不挡上下文恢复。
     if (!workspace.empty()) {
         if (auto r = agent_->set_workspace(workspace); !r)
-            emit errorOccurred(tr("工作目录 %1 打不开: %2").arg(toQ(workspace), toQ(r.detail)));
+            emit errorOccurred(QString("工作目录 %1 打不开: %2").arg(toQ(workspace), toQ(r.detail)));
     } else {
         agent_->reset_workspace();
     }
@@ -310,24 +315,24 @@ void BackendWorker::renameSession(qint64 id, const QString& title) {
 
     auto renamed = history_.set_title(id, title.toStdString());
     if (!renamed)
-        emit errorOccurred(tr("重命名失败: %1").arg(toQ(renamed.detail)));
+        emit errorOccurred(QString("重命名失败: %1").arg(toQ(renamed.detail)));
     else
         emitSessions();
 }
 
 void BackendWorker::deleteSession(qint64 id) {
     if (!dbOpen_) {
-        emit errorOccurred(tr("会话库未打开，无法删除会话"));
+        emit errorOccurred(QString("会话库未打开，无法删除会话"));
         return;
     }
 
     auto removed = history_.remove_session(id);
     if (!removed) {
-        emit errorOccurred(tr("删除会话失败: %1").arg(toQ(removed.detail)));
+        emit errorOccurred(QString("删除会话失败: %1").arg(toQ(removed.detail)));
         return;
     }
     if (!removed.value) {
-        emit errorOccurred(tr("没有 id 为 %1 的会话").arg(id));
+        emit errorOccurred(QString("没有 id 为 %1 的会话").arg(id));
         return;
     }
 
@@ -355,7 +360,7 @@ void BackendWorker::setWorkspace(const QString& path) {
 
     auto applied = agent_->set_workspace(path.toStdString());
     if (!applied)
-        emit errorOccurred(tr("工作目录切换失败: %1").arg(toQ(applied.detail)));
+        emit errorOccurred(QString("工作目录切换失败: %1").arg(toQ(applied.detail)));
     emit workspaceChanged(toQ(agent_->workspace()));
 }
 
@@ -364,9 +369,9 @@ void BackendWorker::setServerEnabled(const QString& name, bool enabled) {
     if (enabled) {
         (void)registry.enable(name.toStdString());
         // 启动时停用的 server 没有连接过，这里补一次加载；在工作线程里做，不挡界面。
-        emit statusChanged(tr("正在加载 %1").arg(name), true);
+        emit statusChanged(QString("正在加载 %1").arg(name), true);
         (void)registry.load(name.toStdString());
-        emit statusChanged(tr("就绪"), false);
+        emit statusChanged(QString("就绪"), false);
     } else {
         (void)registry.disable(name.toStdString());
     }
@@ -399,13 +404,13 @@ void BackendWorker::emitSessions() {
     if (dbOpen_) {
         auto listed = history_.list_sessions();
         if (!listed) {
-            emit errorOccurred(tr("读取会话列表失败: %1").arg(toQ(listed.detail)));
+            emit errorOccurred(QString("读取会话列表失败: %1").arg(toQ(listed.detail)));
         } else {
             sessions.reserve(static_cast<int>(listed.value.size()));
             for (const auto& info : listed.value) {
                 SessionItem item;
                 item.id = static_cast<qint64>(info.id);
-                item.title = info.title.empty() ? tr("(未命名)") : toQ(info.title);
+                item.title = info.title.empty() ? QString("(未命名)") : toQ(info.title);
                 item.updatedAt = static_cast<qint64>(info.updated_at);
                 sessions.append(item);
             }
@@ -443,21 +448,21 @@ void BackendWorker::emitServers() {
 
         switch (info.state) {
         case mcp::ConnState::Ready:
-            entry.status = tr("已连接 · %1 个工具").arg(static_cast<qulonglong>(info.tools));
+            entry.status = QString("已连接 · %1 个工具").arg(static_cast<qulonglong>(info.tools));
             entry.tone = QStringLiteral("ok");
             break;
         case mcp::ConnState::Connecting:
-            entry.status = tr("连接中");
+            entry.status = QString("连接中");
             entry.tone = QStringLiteral("accent");
             break;
         case mcp::ConnState::Failed:
-            entry.status = tr("失败");
+            entry.status = QString("失败");
             entry.tone = QStringLiteral("fail");
             if (!info.error.empty())
                 entry.endpoint = toQ(info.error);
             break;
         default:
-            entry.status = tr("未连接");
+            entry.status = QString("未连接");
             entry.tone = QStringLiteral("muted");
             break;
         }

@@ -146,7 +146,7 @@ QWidget* InputBar::buildComposer() {
 
     edit_ = new ComposerEdit(card_);
     edit_->setFont(uiFont(style::FS_MD));
-    edit_->setPlaceholderText(tr("输入消息，回车发送，Shift+回车换行"));
+    edit_->setPlaceholderText(QString("输入消息，回车发送，Shift+回车换行"));
     edit_->onSend = [this] { send(); };
 
     const int line = static_cast<int>(std::ceil(QFontMetricsF(edit_->font()).height()));
@@ -165,8 +165,8 @@ QWidget* InputBar::buildToolbar(QWidget* parent) {
     row->setSpacing(style::GAP_SM);
 
     menu_ = buildMenu(window(), {
-        {Icon::Globe, tr("MCP 服务"), [this] { emit openMcpRequested(); }},
-        {Icon::Circle, tr("选择工作目录"), [this] { emit pickWorkspaceRequested(); }},
+        {Icon::Globe, QString("MCP 服务"), [this] { emit openMcpRequested(); }},
+        {Icon::Circle, QString("选择工作目录"), [this] { emit pickWorkspaceRequested(); }},
     });
 
     plus_ = iconButton(bar, Icon::Plus);
@@ -193,7 +193,7 @@ QWidget* InputBar::buildToolbar(QWidget* parent) {
     modelButton_->setIconSize(QSize(13, 13));
     modelButton_->setFixedHeight(style::CONTROL_H_SM);
     modelButton_->setCursor(Qt::PointingHandCursor);
-    modelButton_->setText(tr("选择模型"));
+    modelButton_->setText(QString("选择模型"));
     connect(modelButton_, &QPushButton::clicked, this,
             [this] { modelPanel_->toggleAbove(modelButton_, false); });
     row->addWidget(modelButton_);

@@ -9,7 +9,6 @@
 class QLabel;
 class QPushButton;
 class QResizeEvent;
-class QSpacerItem;
 class QVBoxLayout;
 
 namespace gui {
@@ -40,6 +39,8 @@ public:
 
     void clear(bool show_empty = true);
     void setColumnPadding(int left, int right);
+    void beginBatch();
+    void endBatch();
 
     UserBubble* addUser(const QString& text);
     MarkdownView* addAssistant(const QString& text);
@@ -53,20 +54,20 @@ protected:
 private:
     void showEmpty();
     void hideEmpty();
-    void ensureSpacer();
-    void dropSpacer();
     void scrollToBottom();
+    void scheduleScrollToBottom();
     void refreshJump();
     void placeJump();
 
     QWidget* content_ = nullptr;
     QVBoxLayout* layout_ = nullptr;
-    QSpacerItem* spacer_ = nullptr;
     QPushButton* jump_ = nullptr;
     EmptyState* empty_ = nullptr;
     int wrap_ = 520;
     bool stickBottom_ = true;
     bool autoScrolling_ = false;
+    bool scrollPending_ = false;
+    bool batching_ = false;
 };
 
 } // namespace gui

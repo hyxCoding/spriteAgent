@@ -59,7 +59,7 @@ private:
 
 ModelPanel::ModelPanel(const QVector<ModelEntry>& models, QWidget* parent)
     : Popover(parent, 352) {
-    body()->addWidget(sectionTitle(tr("模型"), this));
+    body()->addWidget(sectionTitle(QString("模型"), this));
 
     auto* list = new QVBoxLayout;
     list->setContentsMargins(0, 0, 0, 0);
@@ -79,7 +79,7 @@ ModelPanel::ModelPanel(const QVector<ModelEntry>& models, QWidget* parent)
 
     if (models.isEmpty()) {
         auto* empty =
-            plainLabel(tr("还没有配置模型"), style::FS_SM, this, QStringLiteral("muted"));
+            plainLabel(QString("还没有配置模型"), style::FS_SM, this, QStringLiteral("muted"));
         empty->setFixedHeight(style::LIST_ROW_H);
         body()->addWidget(empty);
     }

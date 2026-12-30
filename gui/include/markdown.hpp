@@ -18,6 +18,7 @@ class MarkdownView : public QTextBrowser {
 public:
     explicit MarkdownView(QWidget* parent = nullptr);
 
+    void setColumnWidth(int pixels);
     void setMarkdownText(const QString& text);
 
 protected:
@@ -28,6 +29,7 @@ private:
     void adjustHeight();
 
     QString markdown_;
+    int columnWidth_ = 0;
     bool adjusting_ = false;
 };
 

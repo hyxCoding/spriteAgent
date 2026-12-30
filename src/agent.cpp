@@ -158,10 +158,10 @@ void Agent::compact_context(std::vector<msg::Message>& msgs)
         "你是对话压缩器。把下面这段对话记录压成一份摘要,供后续继续工作使用。\n"
         "要求:\n"
         "1. 只输出摘要正文,不要任何前后缀、不要 Markdown 标题。\n"
-        "2. 必须保留:用户的目标与约束、已确认的决定、已完成的操作及产出(文件路径、命令结果)、"
+        "2. 必须保留:用户的目标与约束、已确认的决定、已完成的操作及产出、"
         "尚未解决的问题、下一步计划。\n"
         "3. 丢弃寒暄、重复内容和推理过程;不要编造记录里没有的信息。\n"
-        "4. 800 字以内,信息密度优先。";
+        "4. 1000 字以内,信息密度优先。";
 
     std::vector<msg::Message> req_msgs;
     req_msgs.push_back(msg::make_text_message(Role::System, kPrompt));
@@ -302,13 +302,16 @@ std::string Agent::run(const std::string& user_input)
             compact_context(m_msgs);
         }
 
+        if (m_reasoning)
+            m_reasoning();
+
         // 1) 组装请求。messages 直接指向上下文，不拷贝
         adapter::ChatRequest req;
         req.messages = &m_msgs;
         if (!m_tool_infos.empty())
             req.tools = &m_tool_infos;
         // 流不流式由配置决定。回调为空只是不显示思考过程,正文照样返回
-        req.on_reasoning = m_reasoning;
+        req.on_reasoning = m_reasoningDelta;
 
         // 2) 发请求，拿回归一化后的 assistant 消息
         auto reply = m_clients[m_current_client].chat(req);
@@ -331,6 +334,9 @@ std::string Agent::run(const std::string& user_input)
             m_turn_ok = true;
             return assistant_text;
         }
+
+        if (m_executing)
+            m_executing();
 
         // 5) 每个 tool_call 回一条 role=tool 消息,id 一一对应
         for (const auto& tc : calls)

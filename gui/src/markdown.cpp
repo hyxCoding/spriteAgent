@@ -148,8 +148,8 @@ QString markdownToHtml(const QString& markdown) {
             }
             if (index < lines.size()) ++index;
             // QTextDocument 不支持 block 级 padding，用单元格包一层才能有内边距。
-            html += QStringLiteral("<table class=\"block\" width=\"100%\"><tr><td class=\"codeCell\">"
-                                   "<pre class=\"code\">%1</pre></td></tr></table>")
+            html += QStringLiteral("<table class=\"block\" width=\"100%\"><QString><td class=\"codeCell\">"
+                                   "<pre class=\"code\">%1</pre></td></QString></table>")
                         .arg(escapeHtml(code.join(QLatin1Char('\n'))));
             continue;
         }
@@ -173,23 +173,23 @@ QString markdownToHtml(const QString& markdown) {
         if (line.contains(QLatin1Char('|')) && index + 1 < lines.size() &&
             isTableSeparator(lines.at(index + 1))) {
             const QStringList headers = splitCells(line);
-            html += QStringLiteral("<table class=\"data\"><thead><tr>");
+            html += QStringLiteral("<table class=\"data\"><thead><QString>");
             for (const auto& cell : headers) {
                 html += QStringLiteral("<th>%1</th>").arg(inlineFormat(cell));
             }
-            html += QStringLiteral("</tr></thead><tbody>");
+            html += QStringLiteral("</QString></thead><tbody>");
             index += 2;
             int row = 0;
             while (index < lines.size() && lines.at(index).contains(QLatin1Char('|')) &&
                    !lines.at(index).trimmed().isEmpty()) {
                 const QStringList cells = splitCells(lines.at(index));
-                html += QStringLiteral("<tr class=\"%1\">")
+                html += QStringLiteral("<QString class=\"%1\">")
                             .arg(row % 2 == 0 ? QStringLiteral("even") : QStringLiteral("odd"));
                 for (int i = 0; i < headers.size(); ++i) {
                     html += QStringLiteral("<td>%1</td>")
                                 .arg(inlineFormat(i < cells.size() ? cells.at(i) : QString()));
                 }
-                html += QStringLiteral("</tr>");
+                html += QStringLiteral("</QString>");
                 ++index;
                 ++row;
             }
@@ -206,9 +206,9 @@ QString markdownToHtml(const QString& markdown) {
                 quoted.append(stripped);
                 ++index;
             }
-            html += QStringLiteral("<table class=\"block\" width=\"100%\"><tr>"
+            html += QStringLiteral("<table class=\"block\" width=\"100%\"><QString>"
                                    "<td class=\"quoteBar\" width=\"4\"></td>"
-                                   "<td class=\"quoteBody\" width=\"996\">%1</td></tr></table>")
+                                   "<td class=\"quoteBody\" width=\"996\">%1</td></QString></table>")
                         .arg(inlineFormat(quoted.join(QLatin1Char('\n'))));
             continue;
         }
@@ -288,7 +288,7 @@ hr { border: none; border-top: 1px solid %rule%; margin: 16px 0; }
 table.data { border-collapse: collapse; margin: 10px 0 14px 0; }
 table.data th, table.data td { border: 1px solid %rule%; padding: 7px 11px; }
 table.data th { background-color: %tableBg%; color: %text%; }
-table.data tr.odd { background-color: %tableStripe%; }
+table.data QString.odd { background-color: %tableStripe%; }
 )CSS");
 
     const QVector<QPair<QString, QString>> tokens{
@@ -330,6 +330,15 @@ MarkdownView::MarkdownView(QWidget* parent) : QTextBrowser(parent) {
             this, [this](const QSizeF&) { adjustHeight(); });
 }
 
+void MarkdownView::setColumnWidth(int pixels) {
+    columnWidth_ = qMax(1, pixels);
+    if (qRound(document()->textWidth()) == columnWidth_) return;
+    adjusting_ = true;
+    document()->setTextWidth(columnWidth_);
+    adjusting_ = false;
+    adjustHeight();
+}
+
 void MarkdownView::setMarkdownText(const QString& text) {
     if (markdown_ == text) return;
     markdown_ = text;
@@ -339,21 +348,34 @@ void MarkdownView::setMarkdownText(const QString& text) {
 void MarkdownView::rerender() {
     static const QString css =
         QStringLiteral("<style>%1</style>").arg(markdownDocumentCss(markdownPalette()));
+    adjusting_ = true;
     setHtml(css + markdownToHtml(markdown_));
+    // 控件尚未显示时视口还是默认尺寸，QTextEdit 会按默认宽度排版；
+    // 必须按最终列宽重新排版后再量高度，否则高度会先偏大再被缩回。
+    if (columnWidth_ > 0) document()->setTextWidth(columnWidth_);
+    adjusting_ = false;
     adjustHeight();
 }
 
 void MarkdownView::adjustHeight() {
     if (adjusting_) return;
     adjusting_ = true;
-    const int height = static_cast<int>(std::ceil(document()->size().height()));
-    setFixedHeight(std::max(1, height + 2));
+    const int height = std::max(1, static_cast<int>(std::ceil(document()->size().height())) + 2);
+    if (minimumHeight() != height || maximumHeight() != height) setFixedHeight(height);
     adjusting_ = false;
 }
 
 void MarkdownView::resizeEvent(QResizeEvent* event) {
     QTextBrowser::resizeEvent(event);
-    adjustHeight();
+    if (event->oldSize().width() != event->size().width()) {
+        columnWidth_ = qMax(1, event->size().width());
+        if (qRound(document()->textWidth()) != columnWidth_) {
+            adjusting_ = true;
+            document()->setTextWidth(columnWidth_);
+            adjusting_ = false;
+        }
+        adjustHeight();
+    }
 }
 
 } // namespace gui

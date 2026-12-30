@@ -10,8 +10,11 @@
 #include <QPushButton>
 #include <QResizeEvent>
 #include <QScrollBar>
+#include <QTextDocument>
 #include <QTimer>
 #include <QVBoxLayout>
+
+#include <cmath>
 
 namespace gui {
 namespace {
@@ -51,16 +54,18 @@ void UserBubble::setWrapWidth(int pixels) {
 }
 
 void UserBubble::fit() {
-    // 宽度先定死（自然宽度夹到上限），高度再按这个宽度取。
-    // 只靠 wordWrap 的 sizeHint，外层布局算出的高度会与实际宽度对不上，正文底部会被裁掉。
-    const QFontMetrics metrics = label_->fontMetrics();
-    int natural = 0;
-    for (const QString& line : text_.split(QLatin1Char('\n')))
-        natural = qMax(natural, metrics.horizontalAdvance(line));
+    // 用与 QLabel 相同的 QTextDocument 排版：自然宽度决定气泡宽度，再按最终宽度量高度，
+    // 避免整数 advance 与子像素换行不一致导致多折一行。
+    QTextDocument doc;
+    doc.setDocumentMargin(0);
+    doc.setDefaultFont(label_->font());
+    doc.setPlainText(text_);
 
-    const int width = qMax(1, qMin(natural, wrap_));
-    label_->setFixedWidth(width);
-    label_->setFixedHeight(label_->heightForWidth(width));
+    const int width = qBound(1, static_cast<int>(std::ceil(doc.idealWidth())), wrap_);
+    doc.setTextWidth(width);
+    const int height = static_cast<int>(std::ceil(doc.size().height()));
+
+    label_->setFixedSize(width, height);
     setFixedWidth(width + 2 * style::GAP_LG);
 }
 
@@ -74,6 +79,9 @@ ChatView::ChatView(QWidget* parent) : QScrollArea(parent) {
     content_ = new QWidget;
     content_->setObjectName(QStringLiteral("chatContent"));
     layout_ = new QVBoxLayout(content_);
+    // 新消息显示时 Qt 会先同步激活祖先布局；此时 QScrollArea 还没来得及按新的最小高度放大
+    // content_。若不把高度约束交给布局，溢出状态会先按旧高度做一轮压缩布局再恢复，表现为抖动。
+    layout_->setVerticalSizeConstraint(QLayout::SetMinimumSize);
     layout_->setContentsMargins(style::GAP_XL, style::GAP_LG, style::GAP_LG, style::GAP_LG);
     layout_->setSpacing(style::GAP_LG);
     setWidget(content_);
@@ -99,12 +107,9 @@ ChatView::ChatView(QWidget* parent) : QScrollArea(parent) {
         stickBottom_ = value >= verticalScrollBar()->maximum() - kBottomEpsilon;
         refreshJump();
     });
-    connect(verticalScrollBar(), &QScrollBar::rangeChanged, this, [this](int, int maximum) {
-        if (stickBottom_) {
-            autoScrolling_ = true;
-            verticalScrollBar()->setValue(maximum);
-            autoScrolling_ = false;
-        }
+    connect(verticalScrollBar(), &QScrollBar::rangeChanged, this, [this](int, int) {
+        if (batching_) return;
+        if (stickBottom_) scheduleScrollToBottom();
         refreshJump();
     });
 
@@ -112,8 +117,25 @@ ChatView::ChatView(QWidget* parent) : QScrollArea(parent) {
 }
 
 void ChatView::setColumnPadding(int left, int right) {
-    QMargins margins = layout_->contentsMargins();
+    const QMargins margins = layout_->contentsMargins();
     layout_->setContentsMargins(left, margins.top(), right, margins.bottom());
+}
+
+void ChatView::beginBatch() {
+    if (batching_) return;
+    batching_ = true;
+    layout_->setEnabled(false);
+}
+
+void ChatView::endBatch() {
+    if (!batching_) return;
+    layout_->setEnabled(true);
+    layout_->invalidate();
+    layout_->activate();
+    stickBottom_ = true;
+    scrollToBottom();
+    batching_ = false;
+    refreshJump();
 }
 
 void ChatView::showEmpty() {
@@ -122,45 +144,35 @@ void ChatView::showEmpty() {
         connect(empty_, &EmptyState::samplePicked, this, &ChatView::samplePicked);
         layout_->addWidget(empty_, 1);
     }
-    dropSpacer();
     empty_->show();
 }
 
 void ChatView::hideEmpty() {
     // 不能先判 isVisible()：构造期整棵树都还没显示，isVisible() 恒为 false，
     // 结果空态一直留在布局里，和消息叠在一起。
-    if (empty_) empty_->hide();
-}
-
-// 顶部放一个伸缩占位：内容不满一屏时整段贴着输入区往上长，
-// 而不是被 QVBoxLayout 把多余高度平均摊到控件之间（那会让消息之间出现空缝）。
-void ChatView::ensureSpacer() {
-    if (spacer_) return;
-    spacer_ = new QSpacerItem(0, 0, QSizePolicy::Minimum, QSizePolicy::Expanding);
-    layout_->insertItem(0, spacer_);
-}
-
-void ChatView::dropSpacer() {
-    if (!spacer_) return;
-    layout_->removeItem(spacer_);
-    delete spacer_;
-    spacer_ = nullptr;
+    if (!empty_) return;
+    const int index = layout_->indexOf(empty_);
+    if (index >= 0) layout_->setStretch(index, 0);
+    empty_->hide();
 }
 
 UserBubble* ChatView::addUser(const QString& text) {
     hideEmpty();
-    ensureSpacer();
     auto* bubble = new UserBubble(text, content_);
     bubble->setWrapWidth(wrap_);
     layout_->addWidget(bubble, 0, Qt::AlignRight);
-    QTimer::singleShot(0, this, [this] { scrollToBottom(); refreshJump(); });
+    if (batching_) bubble->show();
     return bubble;
 }
 
 MarkdownView* ChatView::addAssistant(const QString& text) {
     auto* markdown = new MarkdownView(content_);
-    markdown->setMarkdownText(text);
+    const QMargins margins = layout_->contentsMargins();
+    markdown->setColumnWidth(
+        qMax(1, content_->width() - margins.left() - margins.right()));
     layout_->addWidget(markdown);
+    markdown->setMarkdownText(text);
+    if (batching_) markdown->show();
     return markdown;
 }
 
@@ -173,7 +185,6 @@ void ChatView::clear(bool show_empty) {
         delete item;
     }
     empty_ = nullptr;
-    spacer_ = nullptr; // 上面那一轮 takeAt 已经连带删掉了
     stickBottom_ = true;
     if(show_empty)
     {
@@ -186,6 +197,16 @@ void ChatView::scrollToBottom() {
     autoScrolling_ = true;
     verticalScrollBar()->setValue(verticalScrollBar()->maximum());
     autoScrolling_ = false;
+}
+
+void ChatView::scheduleScrollToBottom() {
+    if (scrollPending_) return;
+    scrollPending_ = true;
+    QTimer::singleShot(0, this, [this] {
+        scrollPending_ = false;
+        scrollToBottom();
+        refreshJump();
+    });
 }
 
 void ChatView::refreshJump() {

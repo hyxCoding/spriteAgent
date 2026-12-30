@@ -34,8 +34,8 @@ int sidePadding(int pad) {
 
 MainWindow::MainWindow(QWidget* parent) : FramelessWindow(parent) {
     setObjectName(QStringLiteral("appRoot"));
-    setMinimumSize(960, 640);
-    resize(960, 640);
+    setMinimumSize(1280, 820);
+    resize(1280, 820);
 
     buildLayout();
     syncColumnPadding();
@@ -43,9 +43,8 @@ MainWindow::MainWindow(QWidget* parent) : FramelessWindow(parent) {
     backend_ = std::make_unique<Backend>(
         this,
         [this](const QString& question, const QStringList& options) {
-            setStatus(tr("等待选择"), true);
+            setStatus(QString("等待选择"), true);
             const QString picked = choice_->ask(question, options);
-            setStatus(tr("就绪"), false);
             return picked;
         });
     connectBackend();
@@ -138,10 +137,10 @@ QWidget* MainWindow::buildHeader() {
     title_ = new ElidedLabel(header);
     title_->setObjectName(QStringLiteral("appTitle"));
     title_->setMinimumWidth(80);
-    title_->setFullText(tr("新会话"));
+    title_->setFullText(QString("新会话"));
     row->addWidget(title_, 1);
 
-    status_ = plainLabel(tr("就绪"), style::FS_SM, header, QStringLiteral("statusPill"));
+    status_ = plainLabel(QString("就绪"), style::FS_SM, header, QStringLiteral("statusPill"));
     status_->setProperty("tone", QStringLiteral("muted"));
     status_->setAlignment(Qt::AlignCenter);
     // 定高才像胶囊；跟着顶栏拉伸会变成一块方牌。
@@ -158,7 +157,7 @@ void MainWindow::connectBackend() {
             [this](const QString& text, bool accent) { setStatus(text, accent); });
 
     connect(backend_->worker(), &BackendWorker::errorOccurred, this, [this](const QString&) {
-        setStatus(tr("错误"), false);
+        setStatus(QString("错误"), false);
     });
 
     connect(backend_->worker(), &BackendWorker::modelsLoaded, this,
@@ -174,7 +173,7 @@ void MainWindow::connectBackend() {
                 });
                 connect(input_, &InputBar::pickWorkspaceRequested, this, [this] {
                     const QString dir =
-                        QFileDialog::getExistingDirectory(this, tr("选择工作目录"));
+                        QFileDialog::getExistingDirectory(this, QString("选择工作目录"));
                     if (!dir.isEmpty()) backend_->setWorkspace(dir);
                 });
                 connect(input_, &InputBar::openMcpRequested, this, &MainWindow::openDrawer);
@@ -215,15 +214,17 @@ void MainWindow::connectBackend() {
                 if (id != currentId_) return;
                 const int count =
                     static_cast<int>(qMin(questions.size(), answers.size()));
+                chat_->beginBatch();
                 for (int i = 0; i < count; ++i) {
                     chat_->addUser(questions.at(i));
                     chat_->addAssistant(answers.at(i));
                 }
+                chat_->endBatch();
                 input_->setWorkspace(workspace);
                 input_->setContextUsage(usage);
                 input_->setWaiting(false);
                 showTitle(id);
-                setStatus(tr("就绪"), false);
+                setStatus(QString("就绪"), false);
             });
 
     connect(backend_->worker(), &BackendWorker::sessionCleared, this, [this](qint64 id) {
@@ -232,7 +233,7 @@ void MainWindow::connectBackend() {
         input_->setWorkspace(QString());
         input_->setContextUsage(0);
         input_->setWaiting(false);
-        setStatus(tr("就绪"), false);
+        setStatus(QString("就绪"), false);
     });
 
     connect(backend_->worker(), &BackendWorker::turnFinished, this,
@@ -244,8 +245,18 @@ void MainWindow::connectBackend() {
                 } else if (!error.isEmpty()) {
                     chat_->addAssistant(error);
                 }
-                setStatus(tr("就绪"), false);
+                setStatus(QString("就绪"), false);
             });
+
+    connect(backend_->worker(), &BackendWorker::compactingStarted, this, [this] {
+        setStatus(QString("压缩中"), true);
+    });
+    connect(backend_->worker(), &BackendWorker::reasoningStarted, this, [this] {
+        setStatus(QString("思考中"), true);
+    });
+    connect(backend_->worker(), &BackendWorker::executingStarted, this, [this] {
+        setStatus(QString("执行中"), true);
+    });
 
     connect(backend_->worker(), &BackendWorker::summaryShown, this, [this](const QString& body) {
         chat_->addAssistant(QStringLiteral("> 阶段总结\n\n") + body);
@@ -259,7 +270,6 @@ void MainWindow::onSend(const QString& text) {
     if (text.isEmpty()) return;
     chat_->addUser(text);
     input_->setWaiting(true);
-    setStatus(tr("思考中"), true);
     turnActive_ = true;
     backend_->send(text);
 }
@@ -272,7 +282,7 @@ void MainWindow::selectSession(qint64 id) {
     chat_->clear(false);
     // 等后端把会话上下文装回来再允许发送，避免新消息落进旧上下文。
     input_->setWaiting(true);
-    setStatus(tr("加载中"), true);
+    setStatus(QString("加载中"), true);
     backend_->openSession(id);
 }
 
@@ -281,11 +291,11 @@ void MainWindow::newSession() {
     // 只进空状态：侧栏不动，会话等首轮成功落库后才出现在列表里。
     currentId_ = 0;
     chat_->clear();
-    title_->setFullText(tr("新会话"));
+    title_->setFullText(QString("新会话"));
     input_->setWaiting(false);
     input_->setWorkspace(QString());
     input_->setContextUsage(0);
-    setStatus(tr("就绪"), false);
+    setStatus(QString("就绪"), false);
     backend_->newSession();
     input_->focusInput();
 }

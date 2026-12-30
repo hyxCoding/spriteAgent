@@ -72,7 +72,12 @@ class Agent
     }
 
     // 思考过程增量回调
-    void set_reasoning(const std::function<void(const std::string&)>& reasoning)
+    void set_reasoningDelta(const std::function<void(const std::string&)>& delta)
+    {
+        m_reasoningDelta = delta;
+    }
+
+    void set_reasoning(const std::function<void(void)>& reasoning)
     {
         m_reasoning = reasoning;
     }
@@ -80,6 +85,11 @@ class Agent
     void set_compacting(std::function<void(void)>& compacting)
     {
         m_compacting = compacting;
+    }
+
+    void set_executing(std::function<void(void)>& executing)
+    {
+        m_executing = executing;
     }
 
     // ---------- 工具运行时配置 ----------
@@ -157,8 +167,10 @@ class Agent
     // 每轮 run 开始时造一份工具环境
     ToolContext make_tool_context();
 
-    std::function<void(const std::string&)> m_reasoning;  // 思考过程
-    std::function<void(void)> m_compacting;               // 压缩时callback
+    std::function<void(const std::string&)> m_reasoningDelta;  // 思考过程
+    std::function<void(void)> m_reasoning;                     // 思考中
+    std::function<void(void)> m_compacting;                    // 压缩中
+    std::function<void(void)> m_executing;                     // 执行中
 
     int m_usage = 0;
     int m_current_client = 0;

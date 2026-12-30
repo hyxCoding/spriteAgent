@@ -190,7 +190,7 @@ int main()
     // 半截留在 pending 里等下一段 —— 直接打出去控制台上就是乱码
     std::string pending;
     bool reasoning_open = false;  // 是否正处在 [思考] 那一段里,用来只打一次前缀
-    agent.set_reasoning(
+    agent.set_reasoningDelta(
         [&pending, &reasoning_open](const std::string& delta)
         {
             pending += delta;

@@ -361,7 +361,7 @@ EmptyState::EmptyState(QWidget* parent) : QWidget(parent) {
 
     layout->addSpacing(style::GAP_LG);
 
-    auto* title = new QLabel(tr("今天想做点什么？"), this);
+    auto* title = new QLabel(QString("今天想做点什么？"), this);
     title->setObjectName(QStringLiteral("emptyTitle"));
     title->setFont(uiFont(style::FS_DISPLAY - 6, true));
     title->setAlignment(Qt::AlignCenter);
@@ -369,7 +369,7 @@ EmptyState::EmptyState(QWidget* parent) : QWidget(parent) {
 
     layout->addSpacing(style::GAP_SM);
 
-    auto* hint = new QLabel(tr("描述目标，我会拆解步骤、调用工具，并把过程摊开给你看"), this);
+    auto* hint = new QLabel(QString("描述目标，我会拆解步骤、调用工具，并把过程摊开给你看"), this);
     hint->setObjectName(QStringLiteral("emptyHint"));
     hint->setFont(uiFont(style::FS_BASE));
     hint->setAlignment(Qt::AlignCenter);
@@ -378,9 +378,9 @@ EmptyState::EmptyState(QWidget* parent) : QWidget(parent) {
     layout->addSpacing(style::GAP_XL);
 
     const QStringList samples{
-        tr("帮我梳理这个项目的目录结构"),
-        tr("解释一下核心模块之间的调用关系"),
-        tr("为这个功能写一份测试计划"),
+        QString("帮我对齐这张精灵表的每帧."),
+        QString("描述一下这张精灵表的内容,并将结果落盘."),
+        QString("生成一张像素风格的精灵表,内容为史莱姆攻击的序列帧."),
     };
     for (const QString& sample : samples) {
         auto* button = new QPushButton(sample, this);
@@ -414,8 +414,8 @@ EmptyState::EmptyState(QWidget* parent) : QWidget(parent) {
         label->setFont(uiFont(style::FS_XS));
         keysRow->addWidget(label);
     };
-    addKey(QStringLiteral("Enter"), tr("发送"));
-    addKey(QStringLiteral("Shift+Enter"), tr("换行"));
+    addKey(QStringLiteral("Enter"), QString("发送"));
+    addKey(QStringLiteral("Shift+Enter"), QString("换行"));
     keysRow->addStretch(1);
     layout->addWidget(keys);
 
