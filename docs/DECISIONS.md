@@ -118,7 +118,7 @@ server 停用或删除后按名调用会被拒绝,自然返回失败。捕获指
 
 ## 构建与工具链
 
-**curl 而非 httplib。** httplib 不被千问网关接受(见 CHANGELOG)。
+**curl 而非 httplib。** httplib 不被千问网关接受。
 代价:依赖变多,构建体积变大,还要额外补 Windows 证书存储(见下)。
 
 **从 Windows ROOT store 灌证书。** curl 的 OpenSSL 后端不读系统证书存储,
